@@ -393,6 +393,95 @@ pub(super) fn draw_annotations(
         y = bar.bottom();
     }
 
+    // ── 外部批量修改后自动切到历史的横幅（1.x `.auto-hist`） ──
+    if view == AnnView::History
+        && let Some(shown) = app.annotations.auto_history.clone()
+    {
+        let (changed, rewritten, deleted) = shown.counts;
+        let n = changed + rewritten + deleted;
+        let text = format!("外部修改改动了第 {} 轮的 {n} 处标注", shown.round);
+        let mut summary: Vec<(&str, usize, Color)> = Vec::new();
+        if changed > 0 {
+            summary.push(("改", changed, c.success));
+        }
+        if rewritten > 0 {
+            summary.push(("改写", rewritten, c.success));
+        }
+        if deleted > 0 {
+            summary.push(("删", deleted, c.danger));
+        }
+        let line_h = 12.5 * 1.7;
+        let bar = Rect::new(panel.x, y, panel.w, 10.0 + line_h * 2.0 + 10.0);
+        frame.rect_clipped(bar, mix(c.accent, 0.08), 0.0, clip);
+        frame.rect_clipped(
+            Rect::new(bar.x, bar.bottom() - 1.0, bar.w, 1.0),
+            c.line,
+            0.0,
+            clip,
+        );
+        let text_row = Rect::new(bar.x + 12.0, bar.y + 8.0, bar.w - 24.0, line_h);
+        txt(
+            frame,
+            app,
+            (FontKind::Ui, 12.0, None),
+            text_row.x,
+            text_row,
+            &text,
+            c.ink,
+            clip,
+        );
+        let chip_row = Rect::new(bar.x + 12.0, text_row.bottom(), bar.w - 24.0, line_h);
+        let mut sx = chip_row.x;
+        for (label, count, dot) in &summary {
+            let cy = chip_row.y + chip_row.h / 2.0;
+            frame.rect_clipped(Rect::new(sx, cy - 3.0, 6.0, 6.0), *dot, 3.0, clip);
+            let text = format!("{label} {count}");
+            sx = txt(
+                frame,
+                app,
+                (FontKind::Ui, 11.0, None),
+                sx + 10.0,
+                chip_row,
+                &text,
+                c.muted,
+                clip,
+            ) + 10.0;
+        }
+        let disable_label = "不再自动切换";
+        let dw = frame.measure(FontKind::Ui, 11.0, disable_label);
+        let disable_hit = PanelHit::AnnAutoHistoryDisable;
+        let disable_rect = Rect::new(chip_row.right() - dw, chip_row.y, dw, chip_row.h);
+        txt(
+            frame,
+            app,
+            (FontKind::Ui, 11.0, None),
+            disable_rect.x,
+            disable_rect,
+            disable_label,
+            if hovered(app, disable_hit) { c.ink } else { c.faint },
+            clip,
+        );
+        app.hits.right_panel.push((disable_rect.intersect(clip), disable_hit));
+        if shown.restorable {
+            let restore_label = "返回";
+            let rw = mini_w(frame, restore_label);
+            let restore_rect = Rect::new(disable_rect.x - 8.0 - rw, chip_row.y - 2.0, rw, 21.0);
+            let restore_hit = PanelHit::AnnAutoHistoryRestore;
+            mini(
+                frame,
+                app,
+                restore_rect,
+                restore_label,
+                false,
+                true,
+                hovered(app, restore_hit),
+                clip,
+            );
+            app.hits.right_panel.push((restore_rect.intersect(clip), restore_hit));
+        }
+        y = bar.bottom();
+    }
+
     // ── 底条与全局备注输入区（自下而上排）──
     let foot = Rect::new(panel.x, panel.bottom() - FOOT, panel.w, FOOT);
     let mut list_bottom = foot.y;

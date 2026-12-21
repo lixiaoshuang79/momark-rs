@@ -650,6 +650,113 @@ fn only_changed_toggle_hides_unchanged_history_items() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// 外部批量修改后自动切到历史（1.x `store/annotation.ts` 的 `NOTE_EXTERNAL_RELOAD` +
+/// `decideAutoHistory`）：一轮两条都改了算批量，自动切到历史、展开该轮、弹出横幅；
+/// 「返回」把右栏恢复到切换之前；「不再自动切换」关掉偏好，之后的外部重载不再触发。
+#[test]
+fn external_reload_that_changes_a_round_switches_to_history() {
+    use crate::app::annotations::AnnView;
+
+    let dir = search_folder("momark-auto-history");
+    let note = dir.join("prd.md");
+    let text = "前文。\n\n第一句内容。\n\n第二句内容。\n\n后文。\n";
+    std::fs::write(&note, text).unwrap();
+    let store = dir.join("annotations-store");
+    let mut app = app_with(&note, false);
+    app.annotations.use_store_dir(&store);
+    // 文档打开后路径会规范化（如 macOS `/var` → `/private/var`）；用它而不是 `note` 本身，
+    // 与 `watch.rs` 真实传入 `doc.path.clone()` 的情形一致。
+    let doc_path = app.editor.active().unwrap().path.clone().unwrap();
+
+    let annotate = |app: &mut App, needle: &str, note_text: &str| {
+        let text = app
+            .editor
+            .active()
+            .unwrap()
+            .text()
+            .rope()
+            .unwrap()
+            .to_string();
+        let byte = text.find(needle).unwrap();
+        let from = text[..byte].chars().count();
+        let to = from + needle.chars().count();
+        app.editor.active_mut().unwrap().selection = momark_core::Selection::new(from, to);
+        app.run_selection_tool(crate::app::preview::markdown::toolbar::Tool::Annotate);
+        app.edit_field(|f| f.insert(note_text));
+        app.commit_annotation();
+    };
+    annotate(&mut app, "第一句内容", "改第一句");
+    annotate(&mut app, "第二句内容", "改第二句");
+    app.click_right_panel(PanelHit::AnnCopy);
+    assert_eq!(app.annotation_history().len(), 1);
+    assert_eq!(app.annotation_history()[0].items.len(), 2);
+
+    // 回到当前档：之后能断言「返回」确实把视图切回这里。
+    app.click_right_panel(PanelHit::AnnView(AnnView::Current));
+    assert_eq!(app.annotations.ui.view, AnnView::Current);
+
+    // 正文被替换之前：记下候选条目「现在的样子」做基线（对应 1.x `loadChange` 调用
+    // `NOTE_EXTERNAL_RELOAD` 的时机）。
+    app.sync_annotations();
+    app.note_external_annotation_reload(&doc_path);
+
+    // 「外部修改」：两句都改了（agent 批量改写），模拟内容被整篇替换。
+    let replace = |app: &mut App, needle: &str, with: &str| {
+        let text = app
+            .editor
+            .active()
+            .unwrap()
+            .text()
+            .rope()
+            .unwrap()
+            .to_string();
+        let byte = text.find(needle).unwrap();
+        let from = text[..byte].chars().count();
+        let to = from + needle.chars().count();
+        app.editor.active_mut().unwrap().selection = momark_core::Selection::new(from, to);
+        app.run(momark_editor::Command::Insert(with.into()));
+    };
+    replace(&mut app, "第一句内容", "第一句被 agent 改写的内容");
+    replace(&mut app, "第二句内容", "第二句被 agent 改写的内容");
+
+    // 下一次同步（对应 1.x 的 `evaluateExternal`）判定两条都改了，达标，自动切到历史。
+    assert!(app.sync_annotations());
+    assert_eq!(app.annotations.ui.view, AnnView::History);
+    let shown = app.annotations.auto_history.clone().expect("应当弹出自动切换横幅");
+    assert_eq!(shown.round, 1);
+    assert_eq!(shown.counts, (2, 0, 0), "两条都是「改」");
+    assert!(app.history_round_open(1, Some(1)), "命中的轮次应当展开");
+
+    // 「返回」：恢复到切换之前的子视图。
+    app.click_right_panel(PanelHit::AnnAutoHistoryRestore);
+    assert_eq!(app.annotations.ui.view, AnnView::Current);
+    assert!(app.annotations.auto_history.is_none());
+
+    // 重新触发一次，这次点「不再自动切换」。
+    app.sync_annotations();
+    app.note_external_annotation_reload(&doc_path);
+    replace(&mut app, "第一句被 agent 改写的内容", "第一句又被改写一次");
+    replace(&mut app, "第二句被 agent 改写的内容", "第二句又被改写一次");
+    app.sync_annotations();
+    assert!(app.annotations.auto_history.is_some());
+    app.click_right_panel(PanelHit::AnnAutoHistoryDisable);
+    assert!(app.annotations.auto_history.is_none());
+    assert_eq!(app.config.annotation_auto_history, Some(false));
+
+    // 关掉之后：同样的批量改动不再触发。
+    app.sync_annotations();
+    app.note_external_annotation_reload(&doc_path);
+    replace(&mut app, "第一句又被改写一次", "第三次改写");
+    replace(&mut app, "第二句又被改写一次", "第三次改写");
+    app.sync_annotations();
+    assert!(
+        app.annotations.auto_history.is_none(),
+        "关闭偏好后不应再自动切换"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// 「已复制文本」抽屉（1.x 归档菜单里的 `copiedText` 项）：没有复制过时打不开；复制后能从菜单
 /// 打开，点遮罩/`Esc`/关闭图标/底部「关闭」都收起，点内容区不收起；内容足够长时能滚动，且挡住
 /// 下层滚动。

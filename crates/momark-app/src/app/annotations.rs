@@ -9,16 +9,19 @@
 //! 标注文件放在插件私有数据目录（`…/momark/plugin-data/momark.annotations/`），文件名规则同
 //! 1.x（`<sha1(绝对路径)>.json`）。是否直接读写 1.x 的目录待用户确认。
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 use momark_annotations::{AnnotationEngine, AnnotationSavePayload, AnnotationStore};
 
 use momark_core::Lines;
 
+mod auto_history;
 mod card;
 mod drawer;
 mod panel;
 mod phrases;
+pub(crate) use auto_history::AutoHistoryShown;
 pub(crate) use card::{CardFx, CardGhost};
 pub(crate) use drawer::copied_drawer_layout;
 pub(crate) use phrases::{
@@ -83,6 +86,11 @@ pub(crate) struct AnnotationsHost {
     pub(crate) card_ghost: Option<CardGhost>,
     /// 保存后正文高亮接力：刚落下的标注与时刻。
     pub(crate) relay: Option<(String, std::time::Instant)>,
+    /// 外部重载后待评估的基线指纹（按文档路径）：正文被替换之前记下候选条目的「样子」，
+    /// 内容同步换上新文本后与之比对，判定要不要自动切到历史（见 [`auto_history`]）。
+    pending_auto_history: HashMap<PathBuf, HashMap<String, String>>,
+    /// 已切换显示的横幅：面板渲染横幅、提供「返回」「不再自动切换」。
+    pub(crate) auto_history: Option<AutoHistoryShown>,
 }
 
 impl AnnotationsHost {
@@ -202,9 +210,119 @@ impl App {
             }
             self.annotations.synced_rev = Some(rev);
             self.annotations.generation += 1;
+            if let Some(baseline) = self.annotations.pending_auto_history.remove(&path) {
+                self.evaluate_auto_history(&baseline);
+            }
             return true;
         }
         false
+    }
+
+    /// 文档在磁盘上被外部整篇重新载入（[`crate::app::workspace::watch`] 检测到
+    /// `DiskChange::Reloaded`）：正文被替换之前调用，记下候选条目「现在的样子」做基线；
+    /// 稍后 [`Self::sync_annotations`] 把引擎内容换成新文本时，与这份基线比对、判定是否
+    /// 要自动切到标注历史（见 [`auto_history`]）。
+    ///
+    /// 范围缩减（相对 1.x）：只处理当前正在标注的文档；后台标签页重新切回前台时的评估
+    /// 留给下一轮。
+    pub(in crate::app) fn note_external_annotation_reload(&mut self, path: &std::path::Path) {
+        if self.config.annotation_auto_history == Some(false) {
+            return;
+        }
+        if self.annotations.path.as_deref() != Some(path) {
+            return;
+        }
+        let Some(engine) = self.annotations.engine.as_ref() else {
+            return;
+        };
+        if engine.raw_annotations().is_empty() {
+            return;
+        }
+        let groups = self.annotation_history();
+        let candidates = auto_history::candidate_rounds(&groups);
+        if candidates.is_empty() {
+            return;
+        }
+        let ids: Vec<&str> = candidates
+            .iter()
+            .flat_map(|(_, items)| items.iter().map(|(id, _)| id.as_str()))
+            .collect();
+        let inspections = engine.inspect(Some(&ids));
+        let baseline = auto_history::fingerprint_map(&inspections);
+        self.annotations
+            .pending_auto_history
+            .insert(path.to_path_buf(), baseline);
+    }
+
+    /// 与 [`Self::note_external_annotation_reload`] 记下的基线比对，判定达标就切到历史
+    /// （1.x `evaluateExternal` + `decideAutoHistory`）。
+    fn evaluate_auto_history(&mut self, baseline: &HashMap<String, String>) {
+        if self.config.annotation_auto_history == Some(false) {
+            return;
+        }
+        let groups = self.annotation_history();
+        let candidates = auto_history::candidate_rounds(&groups);
+        if candidates.is_empty() {
+            return;
+        }
+        let ids: Vec<&str> = candidates
+            .iter()
+            .flat_map(|(_, items)| items.iter().map(|(id, _)| id.as_str()))
+            .collect();
+        let Some(engine) = self.annotations.engine.as_ref() else {
+            return;
+        };
+        let inspections = engine.inspect(Some(&ids));
+        let after = auto_history::fingerprint_map(&inspections);
+        let Some((round, rounds, counts, affected_ids, _total)) =
+            auto_history::decide(&candidates, baseline, &after)
+        else {
+            return;
+        };
+        let prev_view = self.annotations.ui.view;
+        let prev_open_rounds = self.annotations.ui.open_rounds.clone();
+        for &r in &rounds {
+            self.annotations.ui.open_rounds.insert(r, true);
+        }
+        self.annotations.ui.view = AnnView::History;
+        if let Some(clock) = self.clock(panel::SEG_SLIDE) {
+            self.annotations.ui.seg_motion = Some((if prev_view == AnnView::History { 1.0 } else { 0.0 }, clock));
+        }
+        for id in &affected_ids {
+            if let Some(clock) = self.clock(ENTER_GLOW) {
+                self.annotations.ui.entering.push((id.clone(), clock));
+            }
+        }
+        self.annotations.auto_history = Some(AutoHistoryShown {
+            round,
+            counts,
+            restorable: true,
+            prev_view,
+            prev_open_rounds,
+        });
+        self.show_right_panel_tab(crate::app::right_panel::PanelTab::Annotations);
+        if !self.right_panel.open {
+            self.toggle_right_panel();
+        }
+        self.request_redraw();
+    }
+
+    /// 横幅「返回」：把右栏恢复到自动切换之前的子视图与展开状态。
+    pub(in crate::app) fn restore_auto_history(&mut self) {
+        let Some(shown) = self.annotations.auto_history.take() else {
+            return;
+        };
+        self.annotations.ui.view = shown.prev_view;
+        self.annotations.ui.open_rounds = shown.prev_open_rounds;
+        self.request_redraw();
+    }
+
+    /// 横幅「不再自动切换」：本次保留当前视图，并关闭偏好开关。
+    pub(in crate::app) fn disable_auto_history(&mut self) {
+        self.annotations.auto_history = None;
+        self.config.annotation_auto_history = Some(false);
+        self.save_config();
+        self.flash("已关闭自动切到历史。可在设置中重新打开");
     }
 
     fn save_annotations(&mut self) {

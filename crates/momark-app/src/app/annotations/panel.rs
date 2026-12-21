@@ -733,6 +733,8 @@ impl App {
                 self.annotations.ui.only_changed = !self.annotations.ui.only_changed;
             }
             H::AnnCopiedTextOpen => self.open_copied_drawer(),
+            H::AnnAutoHistoryRestore => self.restore_auto_history(),
+            H::AnnAutoHistoryDisable => self.disable_auto_history(),
             _ => {}
         }
         self.request_redraw();

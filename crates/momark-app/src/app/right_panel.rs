@@ -125,6 +125,9 @@ pub(crate) enum PanelHit {
     AnnOnlyChanged,
     /// 「⋯」菜单里的「已复制文本」：打开查看抽屉（仅 `copied_text` 非空时有这一项）。
     AnnCopiedTextOpen,
+    /// 外部批量修改后自动切到历史的横幅：「返回」「不再自动切换」。
+    AnnAutoHistoryRestore,
+    AnnAutoHistoryDisable,
 }
 
 /// 标注卡片上的行内动作。
@@ -623,7 +626,9 @@ impl App {
             | PanelHit::AnnHistoryDelete(_)
             | PanelHit::AnnClearHistory
             | PanelHit::AnnOnlyChanged
-            | PanelHit::AnnCopiedTextOpen => {
+            | PanelHit::AnnCopiedTextOpen
+            | PanelHit::AnnAutoHistoryRestore
+            | PanelHit::AnnAutoHistoryDisable => {
                 self.click_annotation_panel(part);
                 return;
             }

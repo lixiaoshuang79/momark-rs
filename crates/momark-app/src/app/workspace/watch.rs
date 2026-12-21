@@ -395,10 +395,13 @@ impl App {
             // 光标在其他位置时不移动。
             let at_end = doc.selection.is_empty()
                 && doc.text().line_of(doc.selection.head) + 1 == doc.text().line_count();
+            let doc_path = doc.path.clone();
+            let mut reloaded = false;
             match doc.apply_reread(read) {
                 Ok(DiskChange::Reloaded) => {
                     report.reloaded.push(doc.name().into_owned());
                     attr_reload_ids.push(id);
+                    reloaded = true;
                 }
                 Ok(DiskChange::Appended) => {
                     report.changed = true;
@@ -409,6 +412,13 @@ impl App {
                     }
                 }
                 _ => {}
+            }
+            // 正文被整篇换成磁盘版本之前，标注记下候选条目「现在的样子」做基线（见
+            // `annotations::note_external_annotation_reload`）；换上新内容后与之比对，判定
+            // 是否要自动切到标注历史。这里必须在 `apply_reread` **之后**调用——标注引擎的
+            // 内容镜像只在 `sync_annotations` 显式同步时更新，此刻仍是换版本前的旧内容。
+            if reloaded && let Some(path) = doc_path {
+                self.note_external_annotation_reload(&path);
             }
         }
 
