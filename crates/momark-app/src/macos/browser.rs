@@ -26,7 +26,22 @@ struct View {
     web: Retained<AnyObject>,
     _delegate: Retained<AnyObject>,
     shown: bool,
+    /// 当前已下发给 `customUserAgent` 的移动端样式状态，避免每帧重复设置。
+    mobile: bool,
+    /// 「适应宽度」最近一次测量时的面板宽度（逻辑像素）；面板宽度变化时重新测量，`None`
+    /// 表示尚未测量过或适应宽度已关闭。
+    fit_measured_width: Option<f32>,
 }
+
+/// 移动端样式使用的 User-Agent：iPhone Safari（同 1.x round16）。
+///
+/// `setCustomUserAgent` 只影响之后发出的请求，下发后需要重新加载才生效（由
+/// [`crate::app::App::run_web_menu`] 在切换时一并派发 [`WebCommand::Reload`]）。
+const MOBILE_USER_AGENT: &CStr = c"Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1";
+
+/// 「适应宽度」测量脚本：返回「视口宽 / 内容宽」的比例（≤1 表示内容溢出；量不到时退回 1，
+/// 不改变当前缩放）。
+const FIT_WIDTH_SCRIPT: &CStr = c"(function(){\n  try {\n    var se = document.scrollingElement || document.documentElement;\n    var body = document.body;\n    var contentWidth = Math.max(se.scrollWidth, body ? body.scrollWidth : 0, window.innerWidth);\n    return window.innerWidth / contentWidth;\n  } catch (e) { return 1; }\n})();";
 
 impl Drop for View {
     fn drop(&mut self) {
@@ -40,6 +55,9 @@ impl Drop for View {
 
 thread_local! {
     static VIEWS: RefCell<HashMap<u64, View>> = RefCell::new(HashMap::new());
+    /// 「适应宽度」异步测量换算出的新缩放，按页签编号暂存；下一次同步时取走写入
+    /// [`WebPage::zoom`] 并清除。测量请求与应用之间页面可能已被关闭，取走前按存活页签过滤。
+    static FIT_RESULTS: RefCell<HashMap<u64, f32>> = RefCell::new(HashMap::new());
 }
 
 /// 按本帧的页签与内容区摆放网页视图，执行待办指令并读回状态。`content` 为 `None`（面板收起、
@@ -69,8 +87,24 @@ pub(crate) fn sync(window: &Window, pages: &mut [WebPage], active: usize, conten
             let Some(view) = views.get_mut(&page.id) else {
                 continue;
             };
+            // 异步测量的适应宽度换算结果（可能是之前某帧发起的）：先落到 zoom，再决定是否要
+            // 下发 `setPageZoom` 以及是否需要因宽度变化而重新测量。
+            if let Some(zoom) = FIT_RESULTS.with_borrow_mut(|m| m.remove(&page.id)) {
+                page.zoom = zoom;
+            }
             // SAFETY: 主线程；网页视图由本模块持有。
             unsafe {
+                // 先改 User-Agent 再执行待办指令：切换移动端样式时会一并派发重新加载，
+                // UA 需要在那次加载发出前就已生效。
+                if view.mobile != page.mobile {
+                    let ua = if page.mobile {
+                        Some(ns_string(MOBILE_USER_AGENT))
+                    } else {
+                        None
+                    };
+                    let _: () = msg_send![&*view.web, setCustomUserAgent: ua.as_deref()];
+                    view.mobile = page.mobile;
+                }
                 if let Some(command) = page.pending.take() {
                     run(&view.web, &command);
                 }
@@ -95,6 +129,14 @@ pub(crate) fn sync(window: &Window, pages: &mut [WebPage], active: usize, conten
                             let _: () = msg_send![&*view.web, setHidden: false];
                             view.shown = true;
                         }
+                        if page.fit_width {
+                            if view.fit_measured_width != Some(rect.w) {
+                                measure_fit_width(&view.web, page.id, page.zoom);
+                                view.fit_measured_width = Some(rect.w);
+                            }
+                        } else {
+                            view.fit_measured_width = None;
+                        }
                     }
                     _ => {
                         if view.shown {
@@ -111,6 +153,43 @@ pub(crate) fn sync(window: &Window, pages: &mut [WebPage], active: usize, conten
 /// 销毁全部网页视图（插件关闭时）。
 pub(crate) fn clear() {
     VIEWS.with_borrow_mut(HashMap::clear);
+}
+
+/// 适应宽度已开启时，异步量一次视口与内容的实际宽度比例，换算出新的缩放写入
+/// [`FIT_RESULTS`]，供下一次 [`sync`] 落到对应页签的 [`WebPage::zoom`]。
+///
+/// 完成前维持旧缩放不跳变；脚本或换算失败（比例非正常数）时放弃，不写入结果。
+///
+/// # Safety
+///
+/// 主线程；`web` 是存活的 `WKWebView`。
+unsafe fn measure_fit_width(web: &AnyObject, page_id: u64, current_zoom: f32) {
+    // SAFETY: 见函数约定。
+    unsafe {
+        let script = ns_string(FIT_WIDTH_SCRIPT);
+        let handler = block2::RcBlock::new(move |result: *mut AnyObject, error: *mut AnyObject| {
+            if !error.is_null() {
+                return;
+            }
+            // SAFETY: 完成回调在主线程触发；`result` 非空时按 WebKit 的约定是 NSNumber
+            // （脚本只会返回一个数字）。
+            let ratio = NonNull::new(result).and_then(|result| {
+                let is_number: Bool = msg_send![result.as_ref(), isKindOfClass: class!(NSNumber)];
+                is_number
+                    .as_bool()
+                    .then(|| -> f64 { msg_send![result.as_ref(), doubleValue] })
+            });
+            if let Some(ratio) = ratio.filter(|r| r.is_finite() && *r > 0.0) {
+                let zoom = (f64::from(current_zoom) * ratio).clamp(0.25, 3.0) as f32;
+                FIT_RESULTS.with_borrow_mut(|m| {
+                    m.insert(page_id, zoom);
+                });
+                super::webview::wake();
+            }
+        });
+        let _: () =
+            msg_send![web, evaluateJavaScript: &*script, completionHandler: &*handler];
+    }
 }
 
 /// # Safety
@@ -200,6 +279,8 @@ fn create(parent: &AnyObject) -> Option<View> {
             web,
             _delegate: delegate,
             shown: true,
+            mobile: false,
+            fit_measured_width: None,
         })
     }
 }

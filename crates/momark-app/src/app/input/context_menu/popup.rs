@@ -852,6 +852,12 @@ impl App {
         if command == MenuCommand::NotebookShowHidden {
             return self.panels.sidebar.show_hidden_files;
         }
+        if command == MenuCommand::WebFitWidth {
+            return self.right_panel.page().is_some_and(|p| p.fit_width);
+        }
+        if command == MenuCommand::WebMobileMode {
+            return self.right_panel.page().is_some_and(|p| p.mobile);
+        }
         if let Some(MenuTarget::NoteProperty(menu)) =
             self.overlays.context_menu.as_ref().map(|m| &m.target)
         {

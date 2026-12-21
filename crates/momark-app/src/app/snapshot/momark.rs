@@ -189,6 +189,38 @@ fn right_panel_toggles_and_the_address_bar_opens_pages() {
     app.run_menu_command(crate::app::input::context_menu::MenuCommand::WebCopyLink);
     assert_eq!(app.clipboard_text().as_deref(), Some("https://example.com"));
 
+    // 「⋯」菜单：适应宽度、移动端样式，各自独立打勾；手动缩放会关掉适应宽度。
+    app.open_context_menu(
+        crate::app::input::context_menu::MenuTarget::WebPage,
+        (0.0, 0.0),
+    );
+    app.run_menu_command(crate::app::input::context_menu::MenuCommand::WebFitWidth);
+    assert!(app.right_panel.page().unwrap().fit_width);
+    assert!(!app.right_panel.page().unwrap().mobile);
+    app.open_context_menu(
+        crate::app::input::context_menu::MenuTarget::WebPage,
+        (0.0, 0.0),
+    );
+    app.run_menu_command(crate::app::input::context_menu::MenuCommand::WebMobileMode);
+    assert!(app.right_panel.page().unwrap().mobile);
+    assert!(app.right_panel.page().unwrap().fit_width);
+    assert!(matches!(
+        app.right_panel.page().unwrap().pending,
+        Some(crate::app::right_panel::WebCommand::Reload)
+    ));
+    app.open_context_menu(
+        crate::app::input::context_menu::MenuTarget::WebPage,
+        (0.0, 0.0),
+    );
+    app.run_menu_command(crate::app::input::context_menu::MenuCommand::WebZoomIn);
+    assert!(!app.right_panel.page().unwrap().fit_width);
+    app.open_context_menu(
+        crate::app::input::context_menu::MenuTarget::WebPage,
+        (0.0, 0.0),
+    );
+    app.run_menu_command(crate::app::input::context_menu::MenuCommand::WebMobileMode);
+    assert!(!app.right_panel.page().unwrap().mobile);
+
     app.click_right_panel(PanelHit::NewPage);
     assert_eq!(app.right_panel.pages.len(), 2);
     app.cancel_address_edit();

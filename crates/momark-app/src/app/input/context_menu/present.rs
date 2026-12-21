@@ -339,6 +339,8 @@ impl App {
                     MenuEntry::Item(MenuCommand::WebZoomIn, zoom < 3.0),
                     MenuEntry::Item(MenuCommand::WebZoomOut, zoom > 0.25),
                     MenuEntry::Item(MenuCommand::WebZoomReset, (zoom - 1.0).abs() > 0.01),
+                    MenuEntry::Item(MenuCommand::WebFitWidth, true),
+                    MenuEntry::Item(MenuCommand::WebMobileMode, true),
                     MenuEntry::Separator,
                     MenuEntry::Item(MenuCommand::WebOpenExternal, true),
                     MenuEntry::Item(MenuCommand::WebCopyLink, true),

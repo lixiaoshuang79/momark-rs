@@ -264,6 +264,10 @@ pub enum MenuCommand {
     WebZoomIn,
     WebZoomOut,
     WebZoomReset,
+    /// 适应宽度，打勾表示当前页已开启。
+    WebFitWidth,
+    /// 移动端样式（切换 User-Agent 并重新加载），打勾表示当前页已开启。
+    WebMobileMode,
     WebOpenExternal,
     WebCopyLink,
     WebClosePage,
@@ -652,6 +656,8 @@ impl MenuCommand {
             MenuCommand::WebZoomIn => "放大",
             MenuCommand::WebZoomOut => "缩小",
             MenuCommand::WebZoomReset => "实际大小",
+            MenuCommand::WebFitWidth => "适应宽度",
+            MenuCommand::WebMobileMode => "移动端样式",
             MenuCommand::WebOpenExternal => "在浏览器中打开",
             MenuCommand::WebCopyLink => "复制链接",
             MenuCommand::WebClosePage => "关闭此页",

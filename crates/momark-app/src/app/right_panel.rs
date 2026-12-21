@@ -153,6 +153,12 @@ pub(crate) struct WebPage {
     pub(crate) can_forward: bool,
     /// 缩放（0.25–3）。
     pub(crate) zoom: f32,
+    /// 适应宽度：开启时宿主按视口与内容的实际宽度比例换算 `zoom`，面板宽度变化时重新换算；
+    /// 手动缩放（⋯ 菜单或快捷键）会关闭它，同 1.x「手动缩放自动取消适应宽度」。
+    pub(crate) fit_width: bool,
+    /// 移动端样式：开启时网页视图改用移动端 User-Agent 并重新加载（同 1.x round16），
+    /// 关闭时改回桌面端 User-Agent 并重新加载。
+    pub(crate) mobile: bool,
     /// 待执行的导航指令（宿主在下一次同步网页视图时执行）。
     pub(crate) pending: Option<WebCommand>,
 }
@@ -714,11 +720,36 @@ impl App {
                         _ => 1.0,
                     };
                     page.zoom = (page.zoom * 10.0).round() / 10.0;
+                    // 手动缩放代表用户不想要自动换算的比例，关掉适应宽度（同 1.x）。
+                    page.fit_width = false;
                     let percent = (page.zoom * 100.0).round();
                     self.flash(format!("网页缩放 {percent}%"));
                 }
             }
             C::WebOpenExternal => self.click_right_panel(PanelHit::OpenExternal),
+            C::WebFitWidth => {
+                if let Some(page) = self.right_panel.page_mut() {
+                    page.fit_width = !page.fit_width;
+                    let message = if page.fit_width {
+                        "已开启适应宽度"
+                    } else {
+                        "已关闭适应宽度"
+                    };
+                    self.flash(message);
+                }
+            }
+            C::WebMobileMode => {
+                if let Some(page) = self.right_panel.page_mut() {
+                    page.mobile = !page.mobile;
+                    page.pending = Some(WebCommand::Reload);
+                    let message = if page.mobile {
+                        "已切换为移动端样式"
+                    } else {
+                        "已切换为桌面端样式"
+                    };
+                    self.flash(message);
+                }
+            }
             C::WebCopyLink => {
                 if !url.is_empty() {
                     self.set_clipboard(url, false);
