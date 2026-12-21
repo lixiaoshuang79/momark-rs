@@ -64,9 +64,9 @@ pub(crate) struct HistoryItem {
     pub(crate) annotation: Annotation,
     pub(crate) status: HistoryStatus,
     pub(crate) comparison: Option<SnapshotComparison>,
-    /// 「标注时」与「现在」的纯文本和块类型说明。
-    pub(crate) before: Option<(String, String)>,
-    pub(crate) now: Option<(String, String)>,
+    /// 「标注时」与「现在」的带格式片段（加粗、行内代码等，标注段本身高亮）。
+    pub(crate) before: Option<super::HistorySnippet>,
+    pub(crate) now: Option<super::HistorySnippet>,
     /// 现在只能对应到原段落（整句改写）。
     pub(crate) block_match: bool,
 }
@@ -820,8 +820,8 @@ fn history_item(
     let origin = origin_snapshot_of(&annotation);
     let before = origin
         .as_ref()
-        .map(|o| (o.plain.clone(), kind_label(o)))
-        .or_else(|| Some((annotation.anchor.quote.clone(), String::new())));
+        .map(super::snapshot_snippet::render)
+        .or_else(|| Some(super::HistorySnippet::plain(annotation.anchor.quote.clone())));
     let (Some(origin), Some(inspection)) = (origin, inspection) else {
         return HistoryItem {
             annotation,
@@ -846,7 +846,7 @@ fn history_item(
     let now = inspection
         .snapshot
         .as_ref()
-        .map(|s| (s.plain.clone(), kind_label(s)));
+        .map(super::snapshot_snippet::render);
     HistoryItem {
         annotation,
         status,

@@ -4,7 +4,9 @@
 //! 底条 36px：「＋ 全局备注」、「复制 N 条未复制的标注」、「⋯」归档菜单（历史视图为「清空历史」）。
 
 use super::*;
-use crate::app::annotations::{AnnView, ArchiveWhich, CardStatus, HistoryStatus, card_status};
+use crate::app::annotations::{
+    AnnView, ArchiveWhich, CardStatus, HistorySnippet, HistoryStatus, card_status,
+};
 use crate::app::right_panel::AnnTool;
 use crate::icons::{Shape, SvgIcon, svg_icon};
 use crate::theme::CubicBezier;

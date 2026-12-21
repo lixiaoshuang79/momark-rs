@@ -21,6 +21,7 @@ mod card;
 mod drawer;
 mod panel;
 mod phrases;
+mod snapshot_snippet;
 pub(crate) use auto_history::AutoHistoryShown;
 pub(crate) use card::{CardFx, CardGhost};
 pub(crate) use drawer::copied_drawer_layout;
@@ -33,6 +34,7 @@ pub(crate) use panel::{
     AnnView, ArchiveWhich, CardStatus, ENTER_GLOW, ENTER_IN, HistoryItem, HistoryStatus, PanelUi,
     card_status,
 };
+pub(crate) use snapshot_snippet::HistorySnippet;
 
 use super::App;
 use crate::field::TextField;

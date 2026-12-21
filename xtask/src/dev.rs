@@ -70,6 +70,7 @@ const LAYERS: &[(&str, &[&str])] = &[
             "momark-emoji",
             "momark-ext",
             "momark-i18n",
+            "momark-markdown",
             "momark-migrate",
             "momark-plugin-runtime",
             "momark-plugins",

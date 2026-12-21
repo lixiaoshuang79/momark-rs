@@ -29,6 +29,7 @@ momark-backend.workspace = true
 momark-config.workspace = true
 momark-core.workspace = true
 momark-cpui.workspace = true
+momark-markdown.workspace = true
 momark-syntax.workspace = true
 momark-render.workspace = true
 momark-editor.workspace = true

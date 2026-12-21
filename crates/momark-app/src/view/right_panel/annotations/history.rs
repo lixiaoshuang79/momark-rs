@@ -1,5 +1,7 @@
 //! 标注档的「历史」视图（1.x `annotationMode.vue` 的历史分组与 `annotationHistoryItem.vue`）。
 
+use std::ops::Range;
+
 use super::*;
 
 /// 历史视图：按轮次分组。返回内容末尾 y。
@@ -245,6 +247,12 @@ fn format_time(ms: u64) -> String {
     format!("{mo:02}-{d:02} {h:02}:{m:02}")
 }
 
+/// 「现在」一侧面板的内容：原文已删除时是固定提示文字，否则是带样式的对照片段。
+enum NowPane<'a> {
+    Deleted,
+    Snippet(Vec<Range<usize>>, &'a HistorySnippet),
+}
+
 /// 一条历史（1.x `.hc-item`）。返回底 y。
 fn draw_history_item(
     app: &mut App,
@@ -275,31 +283,32 @@ fn draw_history_item(
     let two = list.w >= 460.0 && item.now.is_some() && item.status != HistoryStatus::Unchanged;
     let pane_w = if two { (w - 6.0) / 2.0 } else { w };
     let pane_lh = (12.5_f32 * 1.6).round();
-    let pane_lines =
-        |frame: &mut Frame<'_>, text: &str| wrap(frame, FontKind::Ui, 12.5, text, pane_w - 16.0, 6);
+    let pane_lines = |frame: &mut Frame<'_>, snippet: &HistorySnippet| {
+        wrap_snippet(frame, &snippet.inline.text, pane_w - 16.0, 6)
+    };
     let before = item
         .before
         .as_ref()
-        .map(|(t, k)| (pane_lines(frame, t), k.clone()));
+        .map(|s| (pane_lines(frame, s), s));
     let single = item.status == HistoryStatus::Unchanged || item.status == HistoryStatus::Pending;
-    let now: Option<(Vec<String>, String, bool)> = if global || single {
+    let now: Option<NowPane<'_>> = if global || single {
         None
     } else if item.status == HistoryStatus::Deleted {
-        Some((
-            vec!["这段原文已从文档中删除".to_owned()],
-            String::new(),
-            true,
-        ))
+        Some(NowPane::Deleted)
     } else {
         item.now
             .as_ref()
-            .map(|(t, k)| (pane_lines(frame, t), k.clone(), false))
+            .map(|s| NowPane::Snippet(pane_lines(frame, s), s))
     };
     let pane_h = |lines: usize| 21.0 + 12.0 + lines as f32 * pane_lh;
     let mut h = 10.0 + 18.0 + 4.0 + note.len() as f32 * note_lh + 7.0;
     if !global {
         let bh = before.as_ref().map_or(0.0, |(l, _)| pane_h(l.len()));
-        let nh = now.as_ref().map_or(0.0, |(l, _, _)| pane_h(l.len()));
+        let nh = match &now {
+            Some(NowPane::Deleted) => pane_h(1),
+            Some(NowPane::Snippet(l, _)) => pane_h(l.len()),
+            None => 0.0,
+        };
         h += if two {
             bh.max(nh)
         } else {
@@ -369,9 +378,9 @@ fn draw_history_item(
             facets.push("格式".to_owned());
         }
         if cmp.block
-            && let (Some((_, from)), Some((_, to))) = (&item.before, &item.now)
+            && let (Some(from), Some(to)) = (&item.before, &item.now)
         {
-            facets.push(format!("{from} → {to}"));
+            facets.push(format!("{} → {}", from.kind, to.kind));
         }
         if cmp.context && item.status == HistoryStatus::Unchanged {
             facets.push("仅上下文有改动".to_owned());
@@ -410,14 +419,13 @@ fn draw_history_item(
     }
     ny += 7.0;
     if !global {
-        let draw_pane = |app: &mut App,
-                         frame: &mut Frame<'_>,
-                         r: Rect,
-                         label: &str,
-                         kind: &str,
-                         lines: &[String],
-                         gone: bool,
-                         now_pane: bool| {
+        let draw_shell = |app: &mut App,
+                          frame: &mut Frame<'_>,
+                          r: Rect,
+                          label: &str,
+                          kind: &str,
+                          gone: bool,
+                          now_pane: bool| {
             if !gone {
                 frame.rect_clipped(r, c.surface_2, 7.0, clip);
             }
@@ -462,22 +470,7 @@ fn draw_history_item(
                     clip,
                 );
             }
-            let mut ly = lab.bottom() + 6.0;
-            for line in lines {
-                let row = Rect::new(r.x + 8.0, ly, r.w - 16.0, pane_lh);
-                let color = if gone { c.faint } else { c.ink };
-                txt(
-                    frame,
-                    app,
-                    (FontKind::Ui, 12.5, None),
-                    row.x,
-                    row,
-                    line,
-                    color,
-                    clip,
-                );
-                ly += pane_lh;
-            }
+            Rect::new(r.x + 8.0, lab.bottom() + 6.0, r.w - 16.0, r.h)
         };
         let before_label = if now.is_none() {
             "标注时 = 现在"
@@ -487,9 +480,15 @@ fn draw_history_item(
         let mut px = x;
         let mut py = ny;
         let mut bottom = ny;
-        if let Some((lines, kind)) = &before {
+        if let Some((lines, snippet)) = &before {
             let r = Rect::new(px, py, pane_w, pane_h(lines.len()));
-            draw_pane(app, frame, r, before_label, kind, lines, false, false);
+            let content = draw_shell(app, frame, r, before_label, &snippet.kind, false, false);
+            let mut ly = content.y;
+            for range in lines {
+                let row = Rect::new(content.x, ly, content.w, pane_lh);
+                draw_snippet_row(app, frame, row, range.clone(), snippet, false, clip);
+                ly += pane_lh;
+            }
             bottom = r.bottom();
             if two {
                 px += pane_w + 6.0;
@@ -497,15 +496,39 @@ fn draw_history_item(
                 py = r.bottom() + 6.0;
             }
         }
-        if let Some((lines, kind, gone)) = &now {
-            let label = if item.block_match {
-                "现在 · 原位置的段落"
-            } else {
-                "现在"
-            };
-            let r = Rect::new(px, py, pane_w, pane_h(lines.len()));
-            draw_pane(app, frame, r, label, kind, lines, *gone, true);
-            bottom = bottom.max(r.bottom());
+        match &now {
+            Some(NowPane::Deleted) => {
+                let r = Rect::new(px, py, pane_w, pane_h(1));
+                let content = draw_shell(app, frame, r, "现在", "", true, true);
+                txt(
+                    frame,
+                    app,
+                    (FontKind::Ui, 12.5, None),
+                    content.x,
+                    Rect::new(content.x, content.y, content.w, pane_lh),
+                    "这段原文已从文档中删除",
+                    c.faint,
+                    clip,
+                );
+                bottom = bottom.max(r.bottom());
+            }
+            Some(NowPane::Snippet(lines, snippet)) => {
+                let label = if item.block_match {
+                    "现在 · 原位置的段落"
+                } else {
+                    "现在"
+                };
+                let r = Rect::new(px, py, pane_w, pane_h(lines.len()));
+                let content = draw_shell(app, frame, r, label, &snippet.kind, false, true);
+                let mut ly = content.y;
+                for range in lines {
+                    let row = Rect::new(content.x, ly, content.w, pane_lh);
+                    draw_snippet_row(app, frame, row, range.clone(), snippet, false, clip);
+                    ly += pane_lh;
+                }
+                bottom = bottom.max(r.bottom());
+            }
+            None => {}
         }
         ny = bottom + 6.0;
     }
@@ -596,4 +619,142 @@ fn draw_history_item(
             .push((rect.intersect(clip), PanelHit::AnnHistory(index)));
     }
     rect.bottom()
+}
+
+/// 按宽度折行，返回各行在 `text` 里的字节区间（而非拷贝出的文字），供绘制时按原样式分段绘制；
+/// 超过 `max` 行时直接截断（标注段上下文本来就短，极少触发，不另外补「…」）。
+fn wrap_snippet(frame: &mut Frame<'_>, text: &str, w: f32, max: usize) -> Vec<Range<usize>> {
+    let mut lines: Vec<Range<usize>> = Vec::new();
+    for para in text.split('\n') {
+        let base = para.as_ptr() as usize - text.as_ptr() as usize;
+        let parts = crate::layout::wrap_text(para, w, |s| frame.measure(FontKind::Ui, 12.5, s));
+        if parts.is_empty() {
+            lines.push(base..base);
+            continue;
+        }
+        for part in parts {
+            let start = base + (part.as_ptr() as usize - para.as_ptr() as usize);
+            lines.push(start..start + part.len());
+        }
+    }
+    if lines.len() > max {
+        lines.truncate(max);
+    }
+    lines
+}
+
+/// 按标注段的高亮区间 `mark` 把 `[start, end)` 切成最多三段，各段标出是否落在高亮区间内。
+fn split_by_mark(start: usize, end: usize, mark: Option<&Range<usize>>) -> Vec<(usize, usize, bool)> {
+    let Some(m) = mark else {
+        return vec![(start, end, false)];
+    };
+    let ms = m.start.clamp(start, end);
+    let me = m.end.clamp(start, end);
+    let mut out = Vec::new();
+    if start < ms {
+        out.push((start, ms, false));
+    }
+    if ms < me {
+        out.push((ms, me, true));
+    }
+    if me < end {
+        out.push((me, end, false));
+    }
+    if out.is_empty() {
+        out.push((start, end, false));
+    }
+    out
+}
+
+/// 样式段对应的字体与字形模拟：行内代码走等宽字体，加粗 / 强调用字形模拟（同 Markdown 预览）。
+fn run_font(style: momark_markdown::Style) -> (FontKind, Option<Faux>) {
+    use momark_markdown::Style as S;
+    if style.has(S::CODE) {
+        return (FontKind::Mono, None);
+    }
+    let bold = style.has(S::STRONG);
+    let italic = style.has(S::EMPHASIS);
+    if bold || italic {
+        (
+            FontKind::Ui,
+            Some(Faux {
+                bold,
+                italic,
+                weight: None,
+            }),
+        )
+    } else {
+        (FontKind::Ui, None)
+    }
+}
+
+/// 画对照片段的一行：按 [`HistorySnippet::inline`] 的样式段分色分字体绘制，落在
+/// [`HistorySnippet::mark`]（标注段本身）里的部分整体加一层底色——对应 1.x 用
+/// `<mark class="mu-snap-mark">` 包起来的视觉效果。`gone` 为真时（原文已删除那一侧）整行按
+/// 次要色显示，不单独高亮。
+#[allow(clippy::too_many_arguments)]
+fn draw_snippet_row(
+    app: &mut App,
+    frame: &mut Frame<'_>,
+    row: Rect,
+    line: Range<usize>,
+    snippet: &HistorySnippet,
+    gone: bool,
+    clip: Rect,
+) {
+    let c = app.ui_tokens.colors;
+    let text = &snippet.inline.text;
+    let mark = (!gone).then_some(snippet.mark.as_ref()).flatten();
+    let mut cx = row.x;
+    let mut prev_end = 0usize;
+    for run in &snippet.inline.runs {
+        let run_range = prev_end..run.end;
+        prev_end = run.end;
+        let seg_start = run_range.start.max(line.start);
+        let seg_end = run_range.end.min(line.end);
+        if seg_start >= seg_end {
+            continue;
+        }
+        for (ps, pe, marked) in split_by_mark(seg_start, seg_end, mark) {
+            if ps >= pe {
+                continue;
+            }
+            let piece = &text[ps..pe];
+            let (font, faux) = run_font(run.style);
+            let color = if gone {
+                c.faint
+            } else if run.style.link != 0 {
+                c.accent
+            } else {
+                c.ink
+            };
+            let pw = frame.measure(font, 12.5, piece);
+            if marked {
+                frame.rect_clipped(
+                    Rect::new(cx, row.y + 1.0, pw, row.h - 2.0),
+                    mix(c.accent, 0.16),
+                    3.0,
+                    clip,
+                );
+            }
+            if run.style.has(momark_markdown::Style::CODE) && !gone {
+                frame.rect_clipped(
+                    Rect::new(cx - 1.0, row.y + 2.0, pw + 2.0, row.h - 4.0),
+                    c.surface_1,
+                    3.0,
+                    clip,
+                );
+            }
+            txt(frame, app, (font, 12.5, faux), cx, row, piece, color, clip);
+            if run.style.has(momark_markdown::Style::STRIKE) {
+                frame.rect_clipped(
+                    Rect::new(cx, row.y + row.h * 0.52, pw, 1.0),
+                    color,
+                    0.0,
+                    clip,
+                );
+            }
+            cx += pw;
+        }
+    }
 }
