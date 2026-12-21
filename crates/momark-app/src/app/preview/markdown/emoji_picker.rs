@@ -62,42 +62,69 @@ pub(crate) fn emojis() -> &'static [Emoji] {
     })
 }
 
+/// `query` 的字符是否按顺序（可不连续）出现在 `w` 里；命中时返回跨度（首尾命中位置之差 + 1，
+/// 越小越贴近连续）。用于兜底：`query` 不是任何别名/标签子串时，近似 1.x Fuse.js 的模糊匹配
+/// 还能把断续敲出的字符（如 `simle`）跳着对上 `smile`。
+fn subsequence_span(q: &str, w: &str) -> Option<usize> {
+    let mut wanted = q.chars();
+    let mut want = wanted.next()?;
+    let mut first = None;
+    for (i, c) in w.chars().enumerate() {
+        if c != want {
+            continue;
+        }
+        let first = *first.get_or_insert(i);
+        want = match wanted.next() {
+            Some(next) => next,
+            None => return Some(i - first + 1),
+        };
+    }
+    None
+}
+
+/// 分类分组里一项的排序键：`(档位：完全/前缀/包含/子序列，子序列时的跨度，下标)`。
+/// 跨度在非子序列档位恒为 0，不影响那几档内部仍按下标稳定排序。
+type RankedHit = (u8, usize, usize);
+
 /// 与 `query` 相符的 emoji，按分类分组：`(分类, [下标])`。别名或标签以 `query` 开头的排前，
-/// 包含 `query` 的其次（近似 1.x 用 Fuse.js 对别名与标签的模糊查找）。
+/// 包含 `query` 的其次，都不中时退而按子序列模糊匹配、跨度越紧凑排越前（近似 1.x 用 Fuse.js
+/// 对别名与标签的模糊查找：敲岔了的字符也能命中）。
 pub(crate) fn search(query: &str) -> Vec<(usize, Vec<usize>)> {
     let q = query.trim().to_ascii_lowercase();
     if q.is_empty() {
         return Vec::new();
     }
-    let mut groups: Vec<(usize, Vec<(u8, usize)>)> = Vec::new();
+    let mut groups: Vec<(usize, Vec<RankedHit>)> = Vec::new();
     for (i, e) in emojis().iter().enumerate() {
-        // 别名优先于标签：完全相同 < 开头相同 < 包含。
+        // 别名优先于标签：完全相同 < 开头相同 < 包含 < 子序列。
         let words = (e.aliases.iter().map(|w| (w, 0u8))).chain(e.tags.iter().map(|w| (w, 1u8)));
-        let mut rank = None;
+        let mut best: Option<(u8, usize)> = None;
         for (w, kind) in words {
-            let r = if *w == q {
-                kind
+            let (r, span) = if *w == q {
+                (kind, 0)
             } else if w.starts_with(&q) {
-                2 + kind
+                (2 + kind, 0)
             } else if w.contains(&q) {
-                4 + kind
+                (4 + kind, 0)
+            } else if let Some(span) = subsequence_span(&q, w) {
+                (6 + kind, span)
             } else {
                 continue;
             };
-            rank = Some(rank.map_or(r, |old: u8| old.min(r)));
+            best = Some(best.map_or((r, span), |old| old.min((r, span))));
         }
-        let Some(rank) = rank else { continue };
+        let Some((rank, span)) = best else { continue };
         match groups.iter_mut().find(|(c, _)| *c == e.category) {
-            Some((_, list)) => list.push((rank, i)),
-            None => groups.push((e.category, vec![(rank, i)])),
+            Some((_, list)) => list.push((rank, span, i)),
+            None => groups.push((e.category, vec![(rank, span, i)])),
         }
     }
     groups.sort_by_key(|(c, _)| *c);
     groups
         .into_iter()
         .map(|(c, mut list)| {
-            list.sort_by_key(|(rank, i)| (*rank, *i));
-            (c, list.into_iter().map(|(_, i)| i).collect())
+            list.sort_by_key(|&(rank, span, i)| (rank, span, i));
+            (c, list.into_iter().map(|(_, _, i)| i).collect())
         })
         .collect()
 }
@@ -295,6 +322,30 @@ mod tests {
         let first = &emojis()[groups[0].1[0]];
         assert!(first.aliases.contains(&"smile"), "{:?}", first.aliases);
         assert!(search("").is_empty());
+    }
+
+    /// 没有任何别名/标签以查询开头或包含查询时，仍按子序列模糊匹配兜底
+    /// （近似 1.x Fuse.js：敲岔了的字符也能跳着对上）。
+    #[test]
+    fn search_falls_back_to_subsequence_matching() {
+        // "smile" 不是任何别名/标签的子串（跳过了中间的 "i"），但按顺序是 "smiley" 的子序列。
+        let groups = search("smle");
+        assert!(!groups.is_empty(), "子序列匹配应当兜底命中");
+        let hit = groups
+            .iter()
+            .flat_map(|(_, list)| list.iter())
+            .map(|&i| &emojis()[i])
+            .find(|e| e.aliases.contains(&"smiley"));
+        assert!(hit.is_some(), "应当命中别名 smiley");
+
+        // 子序列匹配排在精确/前缀/包含之后：同时能包含匹配时，包含匹配的结果排在前面。
+        let groups = search("fire");
+        let first = &emojis()[groups[0].1[0]];
+        assert!(
+            first.aliases.iter().any(|a| a.contains("fire")) || first.tags.iter().any(|t| t.contains("fire")),
+            "包含匹配应当排在子序列匹配之前，首位却是 {:?}",
+            first.aliases
+        );
     }
 
     #[test]

@@ -514,11 +514,17 @@ impl Cx<'_, '_> {
         let (mut min, mut max) = (vec![0f32; cols], vec![0f32; cols]);
         for (r, row) in rows.iter().enumerate() {
             for (c, cell) in row.iter().enumerate() {
+                let is_live_cell = live.as_ref().is_some_and(|(lr, lc, ..)| (*lr, *lc) == (r, c));
                 let cell = match live {
                     Some((lr, lc, _, live)) if (*lr, *lc) == (r, c) => live.as_ref(),
                     _ => Some(cell),
                 };
                 let (lo, hi) = match cell {
+                    // 正在编辑的单元格按渲染时同样的 `keep_spaces: true` 测量：量出的宽度要和
+                    // 显出标记后实际排版的宽度一致，列宽才不会比显出的内容窄，逼它多折一行。
+                    Some(cell) if is_live_cell => {
+                        self.measure(cell, Para { keep_spaces: true, ..para(r, c) })
+                    }
                     Some(cell) => self.measure(cell, para(r, c)),
                     None => (0.0, 0.0),
                 };
@@ -544,7 +550,7 @@ impl Cx<'_, '_> {
             && *lc < cols
         {
             let (lo, hi) = match live_cell {
-                Some(cell) => self.measure(cell, para(*lr, *lc)),
+                Some(cell) => self.measure(cell, Para { keep_spaces: true, ..para(*lr, *lc) }),
                 None => (0.0, 0.0),
             };
             let (lo, hi) = (lo + pad_x * 2.0, hi + pad_x * 2.0);

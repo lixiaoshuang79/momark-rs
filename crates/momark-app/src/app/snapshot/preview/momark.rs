@@ -295,3 +295,51 @@ fn cells_table_keeps_its_height_and_arrows_visit_every_row() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// 用户实报：灰格表格里点进带 `**`、`` ` `` 标记的单元格时，偶尔整表高度变化一行（表格下方
+/// 内容跟着滑动）。本测试未能让这个偶发问题复现，但顺带测出并修掉一处真实的测量/排版不一致：
+/// 正在编辑的单元格显出标记后按 `keep_spaces: true` 排版（原文空格原样保留），测量列宽时却仍按
+/// `keep_spaces: false` 估算（空格当普通可折行文本处理），两者对含连续空格的单元格给出的宽度
+/// 不一致。覆盖含连续空格的粗体与行内代码单元格，防止这处不一致回归。
+#[test]
+fn cells_table_reveals_markdown_markers_without_wrapping() {
+    let text = "前文。\n\n\
+                | 名称 | 备注 |\n\
+                | --- | --- |\n\
+                | **特别  长  的  粗体名称** | 一 |\n\
+                | `git  commit  --amend` | 二 |\n\n\
+                后文。\n";
+    let (mut app, dir) = live_doc("md-cells-markers", text);
+    let height = app.preview.markdown.height;
+
+    let caret_in = |app: &mut App, needle: &str| {
+        let bold_body = "特别  长  的  粗体名称";
+        let code_body = "git  commit  --amend";
+        let body = if needle == "bold" { bold_body } else { code_body };
+        let pos = text
+            .find(body)
+            .map(|b| text[..b].chars().count() + body.chars().count() / 2)
+            .unwrap();
+        app.editor.active_mut().unwrap().selection = momark_core::Selection::point(pos);
+        settle(app);
+    };
+
+    caret_in(&mut app, "bold");
+    assert_eq!(
+        app.preview.markdown.height, height,
+        "光标进入 **粗体** 单元格显出星号后，表格不应多出一行高度"
+    );
+
+    // 光标移开，标记收起，高度应当原样恢复。
+    app.editor.active_mut().unwrap().selection = momark_core::Selection::point(0);
+    settle(&mut app);
+    assert_eq!(app.preview.markdown.height, height, "光标移开后高度应当复原");
+
+    caret_in(&mut app, "code");
+    assert_eq!(
+        app.preview.markdown.height, height,
+        "光标进入反引号代码单元格显出反引号后，表格不应多出一行高度"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
