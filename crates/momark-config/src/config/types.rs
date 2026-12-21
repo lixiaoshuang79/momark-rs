@@ -249,6 +249,29 @@ impl SyncConflictPolicy {
     }
 }
 
+/// 图片图床：粘贴、拖入的图片改为上传到远端后插入返回的网址，而不是存成本地文件。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ImageUploaderService {
+    /// 调用本机安装的 `PicGo-Core` CLI（`picgo u <path>`），上传目标由用户自己在 `PicGo` 侧配置。
+    #[default]
+    Picgo,
+    /// 调用用户指定的自定义脚本，脚本收到本地文件路径为参数，网址取自脚本的标准输出。
+    CliScript,
+}
+
+impl ImageUploaderService {
+    /// 全部选项，顺序与设置中菜单的顺序一致。
+    pub const ALL: [Self; 2] = [Self::Picgo, Self::CliScript];
+
+    /// 返回该变体在配置文件里的写法。
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Picgo => "picgo",
+            Self::CliScript => "cli-script",
+        }
+    }
+}
+
 /// 新建或统一行尾时的默认换行符风格。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum DefaultEol {

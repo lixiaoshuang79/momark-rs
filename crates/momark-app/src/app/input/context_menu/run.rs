@@ -348,6 +348,15 @@ impl App {
                     self.request_redraw();
                 }
             }
+            MenuTarget::ImageUploaderService => {
+                if let MenuCommand::ImageUploaderService(i) = command
+                    && let Some(&choice) = momark_config::ImageUploaderService::ALL.get(i)
+                {
+                    self.config.image_uploader_service = Some(choice);
+                    self.save_config();
+                    self.request_redraw();
+                }
+            }
             MenuTarget::UpdateChannel => {
                 if let MenuCommand::UpdateChannel(i) = command
                     && let Some(&choice) = momark_config::UpdateChannel::ALL.get(i)

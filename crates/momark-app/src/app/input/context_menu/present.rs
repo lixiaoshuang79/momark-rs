@@ -436,6 +436,9 @@ impl App {
             MenuTarget::SyncConflictPolicy => (0..momark_config::SyncConflictPolicy::ALL.len())
                 .map(|i| MenuEntry::Item(MenuCommand::SyncConflictPolicy(i), true))
                 .collect(),
+            MenuTarget::ImageUploaderService => (0..momark_config::ImageUploaderService::ALL.len())
+                .map(|i| MenuEntry::Item(MenuCommand::ImageUploaderService(i), true))
+                .collect(),
             MenuTarget::UpdateChannel => (0..momark_config::UpdateChannel::ALL.len())
                 .map(|i| MenuEntry::Item(MenuCommand::UpdateChannel(i), true))
                 .collect(),

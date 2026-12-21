@@ -19,6 +19,8 @@ pub(crate) mod places;
 pub(super) mod scrollbar;
 pub(super) mod sticky;
 pub(super) mod symbols;
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) mod uploader;
 
 /// 编辑区跨帧复用的缓存和待采用的计算结果。
 pub(crate) struct EditorCaches {

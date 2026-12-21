@@ -629,6 +629,8 @@ impl App {
             UserEvent::ImportDone(outcome) => self.finish_import_done(*outcome),
             #[cfg(not(target_arch = "wasm32"))]
             UserEvent::ExportDone(outcome) => self.finish_export_done(*outcome),
+            #[cfg(not(target_arch = "wasm32"))]
+            UserEvent::ImageUploadDone(outcome) => self.finish_image_upload(*outcome),
             UserEvent::TrashDone(outcome) => self.finish_delete_entries(*outcome),
             UserEvent::ImageReady => self.poll_images(),
             UserEvent::EmbedResized => self.embeds_resized(),

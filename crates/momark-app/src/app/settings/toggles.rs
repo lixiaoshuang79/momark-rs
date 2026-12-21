@@ -105,6 +105,7 @@ impl App {
             }
             Setting::ImportLocalizeImages => self.config.import_localize_images != Some(false),
             Setting::ImportOpenAfter => self.config.import_open_after != Some(false),
+            Setting::ImageUploaderEnabled => self.config.image_uploader_enabled == Some(true),
             Setting::ExportHtmlInlineAssets => self.config.export_html_inline_assets != Some(false),
             _ => false,
         }
@@ -209,6 +210,7 @@ impl App {
             Setting::TerminalShellIntegration => self.config.terminal_shell_integration = Some(on),
             Setting::ImportLocalizeImages => self.config.import_localize_images = Some(on),
             Setting::ImportOpenAfter => self.config.import_open_after = Some(on),
+            Setting::ImageUploaderEnabled => self.config.image_uploader_enabled = Some(on),
             Setting::ExportHtmlInlineAssets => self.config.export_html_inline_assets = Some(on),
             _ => return,
         }

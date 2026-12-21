@@ -91,6 +91,87 @@ fn an_image_pasted_into_markdown_is_saved_beside_the_document() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// 图床已启用、服务为自定义脚本、但未填写脚本路径：不写入本地文件，提示原因。
+#[test]
+fn image_upload_without_configured_script_reports_the_reason() {
+    let dir = search_folder("paste-image-upload-unconfigured");
+    let mut app = app_with(&dir, false);
+    open_markdown(&mut app, &dir, "");
+
+    app.config.image_uploader_enabled = Some(true);
+    app.config.image_uploader_service = Some(momark_config::ImageUploaderService::CliScript);
+
+    app.clipboard.copied_image = Some(b"uploaded".to_vec());
+    app.paste();
+
+    assert_eq!(text(&app), "");
+    assert_eq!(
+        app.notice.text.as_deref(),
+        Some("图片上传失败：未配置自定义上传脚本，请在设置中填写脚本路径")
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 图床已启用、自定义脚本路径不存在：不写入本地文件，提示找不到脚本（而不是静默失败或崩溃）。
+#[test]
+fn image_upload_missing_cli_script_reports_the_reason() {
+    let dir = search_folder("paste-image-upload-missing");
+    let mut app = app_with(&dir, false);
+    open_markdown(&mut app, &dir, "");
+
+    let script = dir.join("no-such-uploader");
+    app.config.image_uploader_enabled = Some(true);
+    app.config.image_uploader_service = Some(momark_config::ImageUploaderService::CliScript);
+    app.config.image_uploader_cli_script = Some(script.display().to_string());
+
+    app.clipboard.copied_image = Some(b"uploaded".to_vec());
+    app.paste();
+
+    assert_eq!(text(&app), "");
+    let expected = format!("图片上传失败：未找到自定义上传脚本「{}」", script.display());
+    assert_eq!(app.notice.text.as_deref(), Some(expected.as_str()));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 图床已启用、自定义脚本成功输出网址：插入 `![主名](网址)` 并选中替代文字，不写入本地文件。
+#[test]
+#[cfg(unix)]
+fn image_upload_via_cli_script_inserts_the_returned_url() {
+    let dir = search_folder("paste-image-upload-cli");
+    let mut app = app_with(&dir, false);
+    open_markdown(&mut app, &dir, "");
+
+    let script = dir.join("fake-uploader.sh");
+    std::fs::write(
+        &script,
+        "#!/bin/sh\necho \"https://img.example.com/$(basename \"$1\")\"\n",
+    )
+    .unwrap();
+    let mut perms = std::fs::metadata(&script).unwrap().permissions();
+    std::os::unix::fs::PermissionsExt::set_mode(&mut perms, 0o755);
+    std::fs::set_permissions(&script, perms).unwrap();
+
+    app.config.image_uploader_enabled = Some(true);
+    app.config.image_uploader_service = Some(momark_config::ImageUploaderService::CliScript);
+    app.config.image_uploader_cli_script = Some(script.display().to_string());
+
+    app.clipboard.copied_image = Some(b"uploaded".to_vec());
+    app.paste();
+
+    let body = text(&app);
+    assert!(
+        body.starts_with("![image](https://img.example.com/") && body.ends_with(".png)"),
+        "{body}"
+    );
+    assert_eq!(selected(&app), "image");
+    assert_eq!(app.status.message.as_deref(), Some("已上传图片"));
+    assert!(!dir.join("docs/image.png").exists());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn other_documents_get_paths_and_refuse_images() {
     let dir = search_folder("paste-plain");

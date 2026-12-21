@@ -1028,6 +1028,10 @@ impl App {
                 momark_config::SyncConflictPolicy::ALL.get(i)
                     == Some(&self.config.sync_conflict_policy.unwrap_or_default())
             }
+            MenuCommand::ImageUploaderService(i) => {
+                momark_config::ImageUploaderService::ALL.get(i)
+                    == Some(&self.config.image_uploader_service.unwrap_or_default())
+            }
             MenuCommand::UpdateChannel(i) => {
                 momark_config::UpdateChannel::ALL.get(i) == Some(&self.effective_update_channel())
             }

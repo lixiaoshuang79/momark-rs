@@ -22,6 +22,9 @@ impl Setting {
             Setting::WorkspaceImageFolder => t!("settings-workspace-image-folder"),
             Setting::ImageFolder => t!("settings-image-folder"),
             Setting::ImageName => t!("settings-image-name"),
+            Setting::ImageUploaderEnabled => t!("settings-image-uploader-enabled"),
+            Setting::ImageUploaderService => t!("settings-image-uploader-service"),
+            Setting::ImageUploaderCliScript => t!("settings-image-uploader-cli-script"),
             Setting::MarkdownDropFileAction => t!("settings-drop-file-action"),
             #[cfg(not(target_arch = "wasm32"))]
             Setting::SyncAddICloudFolder => t!("settings-sync-add-icloud"),
@@ -149,6 +152,10 @@ impl Setting {
             Setting::ImageFolder => Some(t!("settings-image-folder-desc")),
             Setting::WorkspaceImageFolder => Some(t!("settings-workspace-image-folder-desc")),
             Setting::ImageName => Some(t!("settings-image-name-desc")),
+            Setting::ImageUploaderEnabled => Some(t!("settings-image-uploader-enabled-desc")),
+            Setting::ImageUploaderCliScript => {
+                Some(t!("settings-image-uploader-cli-script-desc"))
+            }
             Setting::MarkdownDropFileAction => Some(t!("settings-drop-file-action-desc")),
             #[cfg(not(target_arch = "wasm32"))]
             Setting::SyncAddICloudFolder => Some(t!("settings-sync-add-icloud-desc")),
@@ -248,6 +255,7 @@ impl Setting {
             Setting::WorkspaceImageFolder
             | Setting::ImageFolder
             | Setting::ImageName
+            | Setting::ImageUploaderCliScript
             | Setting::FilesExclude => SettingControl::Text,
             #[cfg(not(target_arch = "wasm32"))]
             Setting::ExportPandocPath => SettingControl::Text,
@@ -294,6 +302,7 @@ impl Setting {
             | Setting::TerminalApplicationPriority
             | Setting::ImportLocalizeImages
             | Setting::ImportOpenAfter
+            | Setting::ImageUploaderEnabled
             | Setting::ExportHtmlInlineAssets => SettingControl::Switch,
             Setting::TerminalShell
             | Setting::MarkdownFontSize
@@ -316,6 +325,7 @@ impl Setting {
             | Setting::Language
             | Setting::OpenFolder
             | Setting::SyncConflictPolicy
+            | Setting::ImageUploaderService
             | Setting::UpdateChannel
             | Setting::ExportPreset
             | Setting::ExportPdfPageSize
@@ -439,6 +449,15 @@ pub fn sync_conflict_policy_label(choice: momark_config::SyncConflictPolicy) -> 
     match choice {
         AutoMerge => t!("settings-sync-conflict-auto"),
         AlwaysAsk => t!("settings-sync-conflict-ask"),
+    }
+}
+
+/// 返回「图床服务」选项 `choice` 的显示文字。
+pub fn image_uploader_service_label(choice: momark_config::ImageUploaderService) -> &'static str {
+    use momark_config::ImageUploaderService::{CliScript, Picgo};
+    match choice {
+        Picgo => t!("settings-image-uploader-service-picgo"),
+        CliScript => t!("settings-image-uploader-service-cli-script"),
     }
 }
 

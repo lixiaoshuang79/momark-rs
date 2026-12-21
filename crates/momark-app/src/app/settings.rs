@@ -943,6 +943,7 @@ impl App {
             }
             Setting::ImageFolder => self.config.markdown_image_folder.clone(),
             Setting::ImageName => self.config.markdown_image_name.clone(),
+            Setting::ImageUploaderCliScript => self.config.image_uploader_cli_script.clone(),
             Setting::FilesExclude => (!self.config.files_exclude.is_empty())
                 .then(|| self.config.files_exclude.join(", ")),
             #[cfg(not(target_arch = "wasm32"))]
@@ -1081,6 +1082,15 @@ impl App {
                 } else {
                     self.config.markdown_image_name = value;
                 }
+                self.settings.editing = None;
+                self.settings.editing_original = None;
+                self.settings.error = None;
+                self.focus = Focus::Settings;
+                self.save_config();
+                self.request_redraw();
+            }
+            Setting::ImageUploaderCliScript => {
+                self.config.image_uploader_cli_script = value;
                 self.settings.editing = None;
                 self.settings.editing_original = None;
                 self.settings.error = None;

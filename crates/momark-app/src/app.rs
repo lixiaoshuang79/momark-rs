@@ -282,6 +282,9 @@ pub enum UserEvent {
     /// 后台文档导出完成。
     #[cfg(not(target_arch = "wasm32"))]
     ExportDone(Box<crate::app::export::ExportOutcome>),
+    /// 后台图床上传完成。
+    #[cfg(not(target_arch = "wasm32"))]
+    ImageUploadDone(Box<crate::app::editor::uploader::ImageUploadOutcome>),
     /// 后台删除或移入废纸篓完成。
     TrashDone(Box<crate::app::input::context_menu::TrashOutcome>),
     #[cfg(target_os = "macos")]

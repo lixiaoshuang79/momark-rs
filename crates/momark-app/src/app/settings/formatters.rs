@@ -65,10 +65,11 @@ impl App {
     pub(crate) fn settings_popup_label(&self, setting: Setting) -> Cow<'_, str> {
         use crate::layout::{
             content_width_label, default_eol_label, drop_folder_label, files_visibility_label,
-            font_size_label, front_matter_export_label, language_label, letter_spacing_label,
-            line_height_label, open_folder_label, option_as_meta_label, paragraph_spacing_label,
-            pdf_page_size_label, startup_behavior_label, sync_conflict_policy_label,
-            update_channel_label, whitespace_label,
+            font_size_label, front_matter_export_label, image_uploader_service_label,
+            language_label, letter_spacing_label, line_height_label, open_folder_label,
+            option_as_meta_label, paragraph_spacing_label, pdf_page_size_label,
+            startup_behavior_label, sync_conflict_policy_label, update_channel_label,
+            whitespace_label,
         };
 
         let label = match setting {
@@ -164,6 +165,9 @@ impl App {
             Setting::SyncConflictPolicy => {
                 sync_conflict_policy_label(self.config.sync_conflict_policy.unwrap_or_default())
             }
+            Setting::ImageUploaderService => image_uploader_service_label(
+                self.config.image_uploader_service.unwrap_or_default(),
+            ),
             Setting::UpdateChannel => update_channel_label(self.effective_update_channel()),
             Setting::TerminalPosition if self.terminal_right() => {
                 t!("settings-terminal-position-right")
@@ -355,6 +359,7 @@ impl App {
             Setting::DropFolder => MenuTarget::DropFolder,
             Setting::MarkdownDropFileAction => MenuTarget::MarkdownDropFileAction,
             Setting::SyncConflictPolicy => MenuTarget::SyncConflictPolicy,
+            Setting::ImageUploaderService => MenuTarget::ImageUploaderService,
             Setting::UpdateChannel => MenuTarget::UpdateChannel,
             Setting::ExportPreset => MenuTarget::ExportPreset,
             Setting::ExportPdfPageSize => MenuTarget::ExportPdfPageSize,

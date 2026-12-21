@@ -258,6 +258,12 @@ pub enum Setting {
     WorkspaceImageFolder,
     ImageFolder,
     ImageName,
+    /// 粘贴、拖入的图片改为上传到图床，而不是存成本地文件（`imageUploader.enabled`）。
+    ImageUploaderEnabled,
+    /// 图床服务（PicGo / 自定义脚本）。
+    ImageUploaderService,
+    /// 自定义上传脚本的路径。
+    ImageUploaderCliScript,
     MarkdownDropFileAction,
     /// 一键创建或打开 iCloud 云盘中的 Momark 常用目录。
     #[cfg(not(target_arch = "wasm32"))]

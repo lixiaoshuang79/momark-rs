@@ -358,8 +358,17 @@ impl App {
 
     /// 把剪贴板中的图片 `png` 存入图片目录，在当前文档中插入 `![主名](…)` 并选中替代文字。
     ///
-    /// 其他文档、尚未保存的 Markdown 文档中不能粘贴图片，提示原因。
+    /// 图床已启用时改为异步上传，插入返回的网址（见 [`Self::upload_pasted_image`]）；其他文档、
+    /// 尚未保存的 Markdown 文档中不能粘贴图片，提示原因。
     pub(in crate::app) fn paste_image(&mut self, png: &[u8]) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.config.image_uploader_enabled == Some(true) && self.markdown_dir().is_some() {
+            if !self.can_paste_into_document() {
+                return;
+            }
+            self.upload_pasted_image(png.to_vec());
+            return;
+        }
         let dir = match self.markdown_dir() {
             Some(Some(dir)) => dir,
             Some(None) if self.ui_tokens.is_momark => {
@@ -430,6 +439,81 @@ impl App {
             Err(e) => self.notify(
                 NoticeKind::Error,
                 t!("editor-paste-image-save-failed", error = e.to_string()),
+            ),
+        }
+    }
+
+    /// 异步把剪贴板中的图片 `png` 上传到设置中配置的图床；调用前确认已启用图床、当前文档能粘贴。
+    ///
+    /// 上传在后台线程进行，不写入文档所在目录（PicGo／自定义脚本从系统临时目录读取文件，上传
+    /// 后即删除）；完成时经 [`UserEvent::ImageUploadDone`] 回到界面线程，见
+    /// [`Self::finish_image_upload`]。没有事件代理（快照测试环境）时退化为同步上传，便于断言结果。
+    #[cfg(not(target_arch = "wasm32"))]
+    fn upload_pasted_image(&mut self, png: Vec<u8>) {
+        let Some(doc) = self.editor.active() else {
+            return;
+        };
+        let doc_id = doc.id;
+        let alt_source = doc
+            .path
+            .clone()
+            .unwrap_or_else(|| PathBuf::from("untitled.md"));
+        let setting = self.config.markdown_image_name.as_deref();
+        let file_name = paste::image_name(&alt_source, setting, local_stamp);
+        // `image_name` 给出带 `.png` 后缀的文件名，作替代文字时同本地保存一样只取主名
+        // （见 [`paste::markdown_links`] 对图片的处理）。
+        let alt = Path::new(&file_name)
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or(file_name);
+        let service = self.config.image_uploader_service.unwrap_or_default();
+        let cli_script = self.config.image_uploader_cli_script.clone();
+        self.flash(t!("editor-paste-image-uploading"));
+        let outcome = move || super::uploader::upload_image_bytes(&png, service, cli_script.as_deref());
+        match self.link.proxy.clone() {
+            Some(proxy) => {
+                momark_editor::background::spawn_blocking(move || {
+                    let result = outcome();
+                    let _ = proxy.send_event(UserEvent::ImageUploadDone(Box::new(
+                        super::uploader::ImageUploadOutcome { doc_id, alt, result },
+                    )));
+                });
+            }
+            None => {
+                let result = outcome();
+                self.finish_image_upload(super::uploader::ImageUploadOutcome {
+                    doc_id,
+                    alt,
+                    result,
+                });
+            }
+        }
+    }
+
+    /// 图床上传完成：仍在同一文档时插入 `![主名](网址)` 并选中替代文字；文档已切换或关闭时改为
+    /// 提示网址并放入剪贴板，不强行插到别的文档里。失败时只提示原因。
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(in crate::app) fn finish_image_upload(
+        &mut self,
+        outcome: super::uploader::ImageUploadOutcome,
+    ) {
+        match outcome.result {
+            Ok(url) => {
+                let same_doc = self.editor.active().is_some_and(|d| d.id == outcome.doc_id);
+                if same_doc && self.can_paste_into_document() {
+                    self.insert_snippet(remote_image_snippet(&outcome.alt, &url));
+                    self.flash_done(t!("editor-paste-image-upload-done"));
+                } else {
+                    self.set_clipboard(url.clone(), false);
+                    self.notify(
+                        NoticeKind::Info,
+                        t!("editor-paste-image-upload-done-elsewhere", url = url),
+                    );
+                }
+            }
+            Err(error) => self.notify(
+                NoticeKind::Error,
+                t!("editor-paste-image-upload-failed", error = error),
             ),
         }
     }
@@ -587,4 +671,30 @@ impl App {
 fn local_stamp() -> String {
     let (y, mo, d, h, mi, sec) = crate::system::local_time();
     format!("{y:04}{mo:02}{d:02}-{h:02}{mi:02}{sec:02}")
+}
+
+/// 构造插入图床网址 `url` 的 `![alt](url)` 片段，选中 `alt` 以便直接键入替换。
+///
+/// 网址含空白或括号不配对时用 `<…>` 括起来，写法同本地文件链接（见 [`paste::markdown_links`]）。
+#[cfg(not(target_arch = "wasm32"))]
+fn remote_image_snippet(alt: &str, url: &str) -> Snippet {
+    let needs_angle_brackets =
+        url.chars().any(char::is_whitespace) || url.matches('(').count() != url.matches(')').count();
+    let mut text = String::from("![");
+    let start = text.chars().count();
+    text.push_str(alt);
+    let placeholder = start..start + alt.chars().count();
+    text.push_str("](");
+    if needs_angle_brackets {
+        text.push('<');
+        text.push_str(url);
+        text.push('>');
+    } else {
+        text.push_str(url);
+    }
+    text.push(')');
+    Snippet {
+        text,
+        placeholder: Some(placeholder),
+    }
 }

@@ -810,6 +810,10 @@ fn draw_field(app: &mut App, frame: &mut Frame<'_>, row: &SettingRow, clip: Rect
         ),
         Setting::ImageFolder => (app.config.markdown_image_folder.clone(), "."),
         Setting::ImageName => (app.config.markdown_image_name.clone(), "image"),
+        Setting::ImageUploaderCliScript => (
+            app.config.image_uploader_cli_script.clone(),
+            t!("settings-image-uploader-cli-script-placeholder"),
+        ),
         Setting::FilesExclude => (
             (!app.config.files_exclude.is_empty()).then(|| app.config.files_exclude.join(", ")),
             t!("settings-files-exclude-placeholder"),

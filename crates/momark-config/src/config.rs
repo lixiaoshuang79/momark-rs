@@ -159,6 +159,13 @@ pub struct Config {
     pub markdown_image_name: Option<String>,
     /// 向 Markdown 正文拖入非图片文件时的处理方式，默认为直接打开。
     pub markdown_drop_file_action: Option<DropFileAction>,
+    /// 粘贴、拖入的图片是否改为上传到图床，插入返回的网址，默认为否（存成本地文件）。
+    pub image_uploader_enabled: Option<bool>,
+    /// 图床服务，默认为 `PicGo`。
+    pub image_uploader_service: Option<ImageUploaderService>,
+    /// 自定义上传脚本的路径（`imageUploaderService` 为 `cli-script` 时使用）：脚本收到本地文件
+    /// 路径为唯一参数，网址取自脚本的标准输出。
+    pub image_uploader_cli_script: Option<String>,
     /// 是否定时检查更新（启动后 5 秒、之后每天一次），默认为是。
     ///
     /// 关闭后仍可从菜单「检查更新…」手动检查。
@@ -592,6 +599,7 @@ impl Config {
         ("tree", Self::TREE),
         ("files", Self::FILES),
         ("markdown", Self::MARKDOWN),
+        ("imageUploader", Self::IMAGE_UPLOADER),
         ("update", Self::UPDATE),
         ("terminal", Self::TERMINAL),
         ("network", Self::NETWORK),
@@ -1055,6 +1063,30 @@ impl Config {
                 Some(Json::String(value.into()))
             },
         },
+    ];
+
+    /// `imageUploader` 一节：粘贴、拖入的图片改走图床上传，而不是存成本地文件。
+    const IMAGE_UPLOADER: &[Field<Self>] = &[
+        bool_field!("enabled", image_uploader_enabled),
+        Field {
+            key: "service",
+            read: |config, value, name, problems| {
+                config.image_uploader_service = match value.as_str() {
+                    Some("picgo") => Some(ImageUploaderService::Picgo),
+                    Some("cli-script") => Some(ImageUploaderService::CliScript),
+                    _ => {
+                        problems.push(t!("config-image-uploader-service-invalid", name = name));
+                        None
+                    }
+                };
+            },
+            write: |config| {
+                config
+                    .image_uploader_service
+                    .map(|service| Json::String(service.name().to_owned()))
+            },
+        },
+        string_field!("cliScript", image_uploader_cli_script),
     ];
 
     /// `update` 一节。

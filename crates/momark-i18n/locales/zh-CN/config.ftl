@@ -23,6 +23,7 @@ config-text-width-invalid = { $name } 的值只能是 standard、wide 或 full�
 config-pdf-page-size-invalid = { $name } 的值只能是 "a4"、"letter" 或 "a5"，已忽略
 config-front-matter-export-invalid = { $name } 的值只能是 "keep" 或 "strip"，已忽略
 config-sync-conflict-policy-invalid = { $name } 的值只能是 "auto-merge" 或 "always-ask"，已忽略
+config-image-uploader-service-invalid = { $name } 的值只能是 "picgo" 或 "cli-script"，已忽略
 config-eol-invalid = { $name } 的值只能是 "lf" 或 "crlf"，已忽略
 config-files-visibility-invalid = { $name } 的值只能是 "all"、"supported" 或 "custom"，已忽略
 config-language-invalid = { $name } 的值只能是 auto、zh-CN 或 en-US，已忽略

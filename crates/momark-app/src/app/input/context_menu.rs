@@ -238,6 +238,9 @@ pub enum MenuCommand {
     /// 设置中「同步冲突策略」菜单的一项，参数为
     /// [`SyncConflictPolicy::ALL`](momark_config::SyncConflictPolicy::ALL) 中的序号（从 0 起）。
     SyncConflictPolicy(usize),
+    /// 设置中「图床服务」菜单的一项，参数为
+    /// [`ImageUploaderService::ALL`](momark_config::ImageUploaderService::ALL) 中的序号（从 0 起）。
+    ImageUploaderService(usize),
     /// 设置中「更新通道」菜单的一项，参数为
     /// [`UpdateChannel::ALL`](momark_config::UpdateChannel::ALL) 中的序号（从 0 起）。
     UpdateChannel(usize),
@@ -629,6 +632,11 @@ impl MenuCommand {
                 .map_or("", |&choice| {
                     crate::layout::sync_conflict_policy_label(choice)
                 }),
+            MenuCommand::ImageUploaderService(i) => momark_config::ImageUploaderService::ALL
+                .get(i)
+                .map_or("", |&choice| {
+                    crate::layout::image_uploader_service_label(choice)
+                }),
             MenuCommand::UpdateChannel(i) => momark_config::UpdateChannel::ALL
                 .get(i)
                 .map_or("", |&choice| crate::layout::update_channel_label(choice)),
@@ -937,6 +945,8 @@ pub enum MenuTarget {
     FilesVisibility,
     /// 设置的「文件与同步」页中的「同步冲突策略」。
     SyncConflictPolicy,
+    /// 设置的工作区页中的「图床服务」。
+    ImageUploaderService,
     /// 设置的「通用」页中的「更新通道」。
     UpdateChannel,
     /// Active export preset dropdown in Import & Export settings.

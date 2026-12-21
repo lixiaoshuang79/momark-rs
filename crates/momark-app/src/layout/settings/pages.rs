@@ -242,6 +242,14 @@ impl SettingsPage {
                             Setting::MarkdownDropFileAction,
                         ],
                     ),
+                    group(
+                        t!("settings-section-image-uploader"),
+                        vec![
+                            Setting::ImageUploaderEnabled,
+                            Setting::ImageUploaderService,
+                            Setting::ImageUploaderCliScript,
+                        ],
+                    ),
                 ];
                 {
                     let mut sync_items = Vec::new();
