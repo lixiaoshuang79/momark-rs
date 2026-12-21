@@ -224,14 +224,51 @@ fn draw_pinned_mode(
 
             let is_active = active == Some(idx);
             let is_hover = hovered == Some(idx);
-            if is_hover {
+            // 1.x `.heading-rail.pinned .hr-row.hover::before`：悬停底色 150ms `ease` 淡入淡出，
+            // 不是直接出现。
+            let hover_t = app.motion.tweens.value(
+                crate::app::animation::tween::key("hr-hover", idx),
+                f32::from(is_hover),
+                std::time::Duration::from_millis(150),
+                crate::theme::CubicBezier::EASE,
+            );
+            if hover_t > 0.004 {
                 let pill = Rect::new(rail.x + 6.0, row_y + 2.0, (rail.w - 12.0).max(0.0), 24.0);
-                frame.rect_clipped(pill, t.colors.hover, 6.0, list);
+                frame.rect_clipped(pill, t.colors.hover.alpha(t.colors.hover.a * hover_t), 6.0, list);
             }
-            if is_active {
-                let bar = Rect::new(rail.x + 4.0, row_y + (PINNED_ROW_H - 14.0) * 0.5, 2.0, 14.0);
-                frame.rect_clipped(bar, t.colors.accent, 1.0, list);
+            // 1.x `.hr-row::after`：当前标题左侧的竖条从中点向上下长出（`scaleY`），进入时
+            // 320ms、离开时 200ms，均为 `--ease-panel`；透明度进入 200ms、离开 160ms `ease`。
+            let bar_dur = if is_active { 320 } else { 200 };
+            let bar_scale = app.motion.tweens.value(
+                crate::app::animation::tween::key("hr-bar-scale", idx),
+                f32::from(is_active),
+                std::time::Duration::from_millis(bar_dur),
+                t.motion.ease_panel,
+            );
+            let bar_fade_dur = if is_active { 200 } else { 160 };
+            let bar_opacity = app.motion.tweens.value(
+                crate::app::animation::tween::key("hr-bar-op", idx),
+                f32::from(is_active),
+                std::time::Duration::from_millis(bar_fade_dur),
+                crate::theme::CubicBezier::EASE,
+            );
+            if bar_opacity > 0.004 && bar_scale > 0.004 {
+                let full_h = 14.0;
+                let bar_h = full_h * bar_scale;
+                let bar = Rect::new(
+                    rail.x + 4.0,
+                    row_y + (PINNED_ROW_H - bar_h) * 0.5,
+                    2.0,
+                    bar_h,
+                );
+                frame.rect_clipped(
+                    bar,
+                    t.colors.accent.alpha(t.colors.accent.a * bar_opacity),
+                    1.0,
+                    list,
+                );
             }
+
 
             let rel_depth = sym.depth.saturating_sub(min_depth).min(5);
             let text_x = rail.x + 14.0 + rel_depth as f32 * 12.0;
