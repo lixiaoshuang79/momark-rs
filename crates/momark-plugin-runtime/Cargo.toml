@@ -1,0 +1,22 @@
+[package]
+name = "momark-plugin-runtime"
+description = "墨记 L1 WebAssembly 插件沙箱运行时：基于 wasmi 解释器，执行 momark-ext JSON 协议并按最小权限白名单门控宿主 API。"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[dependencies]
+momark-ext.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+wasmi.workspace = true
+
+[dev-dependencies]
+wat = "1"
+
+[lints]
+workspace = true

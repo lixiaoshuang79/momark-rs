@@ -1,0 +1,31 @@
+Instrument,Category,Fundamental Range (Hz),Pitch Span,Body / Warmth (Hz),Presence / Attack (Hz),Air / Harmonic Top,Suggested HPF (Hz),Primary Masking Neighbor
+Pipe Organ (32' Pedal),Keyboard,16–4186,C0–C8,32–120,1800–3500,8k–14k,18,Synth Sub-Bass
+5-String Electric Bass,Bass,31–392,B0–G4,60–160,700–1400,2.5k–5k,30,Kick Drum
+4-String Electric Bass,Bass,41–392,E1–G4,80–200,800–1600,2.5k–4.5k,35,Kick Drum / Low Piano
+Double Bass (Upright),Strings,41–294,E1–D4,70–180,600–1200,2k–4k,35,Cello / Kick Drum
+Kick Drum (Acoustic),Percussion,45–110,F#1–A2,50–100,2500–4500,6k–10k,30,Bass Guitar
+Tuba,Brass,44–349,F1–F4,60–150,500–1200,2k–3.5k,40,Double Bass / Trombone
+Bassoon,Woodwind,58–622,Bb1–Eb5,120–300,1000–2200,4k–7k,50,Cello / Horn
+Cello,Strings,65–987,C2–B5,130–320,1500–3000,5k–9k,55,Viola / Acoustic Guitar
+Baritone / Bass Vocal,Voice,82–392,E2–G4,120–250,2000–4000,7k–12k,70,Acoustic Guitar / Piano
+Trombone,Brass,82–587,E2–D5,150–350,1200–2800,4k–7k,70,French Horn / Baritone Sax
+Electric Guitar (Clean/Crunch),Guitar,82–1318,E2–E6,160–350,1800–3800,5k–8k,85,Snare / Lead Vocal
+Acoustic Guitar (Steel),Guitar,82–1175,E2–D6,140–280,2500–5000,8k–14k,80,Lead Vocal / Piano
+Acoustic Grand Piano,Keyboard,27.5–4186,A0–C8,120–350,2000–4500,8k–15k,40 (solo) / 90 (mix),Guitar / Vocal / Bass
+French Horn,Brass,62–698,B1–F5,200–450,1000–2500,3.5k–6k,60,Trombone / Viola
+Tenor Vocal,Voice,130–523,C3–C5,180–350,2500–4500,8k–14k,90,Electric Guitar / Piano
+Snare Drum (Body + Crack),Percussion,150–250,D3–B3,160–280,2200–5000,7k–13k,95,Electric Guitar / Vocal
+Viola,Strings,130–1318,C3–E6,200–450,2000–4000,6k–10k,110,Cello / Violin
+Clarinet (B-flat),Woodwind,147–1568,D3–G6,250–600,1500–3500,5k–10k,120,Oboe / Alto Sax
+Alto Saxophone,Woodwind,138–880,Db3–A5,250–550,1800–3800,6k–11k,110,Electric Guitar / Trumpet
+Alto / Mezzo Vocal,Voice,175–784,F3–G5,220–420,2800–5000,9k–15k,100,Piano / Strings
+Trumpet,Brass,165–1175,E3–D6,300–650,2500–5500,7k–12k,140,Alto Sax / Lead Vocal
+Violin,Strings,196–3136,G3–G7,280–600,2500–5000,8k–14k,160,Flute / Soprano Vocal
+Oboe,Woodwind,233–1568,Bb3–G6,400–800,2000–4200,6k–11k,180,Clarinet / Violin
+Soprano Vocal,Voice,261–1047,C4–C6,300–550,3000–5500,10k–16k,120,Violin / Synth Lead
+Concert Flute,Woodwind,261–2093,C4–C7,400–900,2200–4500,8k–14k,200,Violin / Piccolo
+Rhodes Electric Piano,Keyboard,41–2093,E1–C7,200–500,1200–2800,4k–8k,70,Pad Synth / Guitar
+Analog Poly Synth Pad,Synth,65–2093,C2–C7,180–400,1200–2500,6k–12k,120 (in mix),Piano / Vocals
+Crash / Ride Cymbals,Percussion,300–1200 (bell),—,(avoid 250–500),3000–6000,9k–18k,350,Snare Wires / Vocal Air
+Hi-Hat (Closed / Open),Percussion,400–1000,—,(cut below 300),4500–8000,10k–18k,400,Sibilance / Synth Arp
+Tambourine / Shaker,Percussion,800–2000,—,(cut below 500),5000–9000,10k–18k,500,Vocal Sibilance / Cymbals

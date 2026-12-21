@@ -1,0 +1,1244 @@
+//! 侧栏的显示与隐藏、文件树的展开、滚动与定位，以及在文件树中新建文件和目录。
+//!
+//! 拖动项目见 `tree_drag.rs`，工具栏按钮的收起动画见 `tool_fold.rs`；滚动时固定在顶部的各级目录
+//! 由 [`StickyRow`] 描述。
+
+use momark_editor::{EXPAND_DIRS, Workspace, natural_cmp};
+use momark_i18n::t;
+
+use super::*;
+use crate::layout::tree_row_slot_at_height;
+
+mod menu;
+
+/// 文件树中正在输入名字的新建条目行：新建文件或目录。
+pub struct NameInput {
+    /// 新建时所在的目录。
+    pub dir: PathBuf,
+    /// 新建的是文件还是目录。
+    pub kind: EntryKind,
+    /// 绘制在文件树的第几行（从 0 起）：目标目录子树的第一行（插入的行）。
+    pub index: usize,
+    /// 这一行的缩进层级（从 0 起）。
+    pub depth: usize,
+    /// 名字输入框。
+    pub field: TextField,
+    /// 上一次提交失败的原因，显示在名字右边。
+    pub error: Option<String>,
+    /// 把文本或图片粘贴为新文件时要写入的内容；新建空文件或目录时为 `None`。
+    pub contents: Option<Vec<u8>>,
+}
+
+/// Suggest the first unused note name in the destination directory without reserving it.
+fn untitled_note_name(dir: &Path) -> String {
+    let mut name = "Untitled.md".to_owned();
+    let mut suffix = 1;
+    // A directory or dangling symbolic link also occupies the name.
+    while momark_backend::fs::symlink_metadata(dir.join(&name)).is_ok() {
+        name = format!("Untitled {suffix}.md");
+        suffix += 1;
+    }
+    name
+}
+
+fn filename_field(name: &str) -> TextField {
+    let mut field = TextField::default();
+    let stem = name.rfind('.').filter(|&dot| dot > 0).unwrap_or(name.len());
+    field.set_text(name);
+    field.set_caret(0, false);
+    field.set_caret(stem, true);
+    field
+}
+
+/// Return the slot for a file among the visible children of its destination.
+fn new_file_slot(
+    rows: &[Entry],
+    parent: Option<usize>,
+    dir: &Path,
+    name: &str,
+    reverse: bool,
+) -> usize {
+    let (mut slot, end) = parent.map_or((0, rows.len()), |i| (i + 1, rows[i].end));
+    // When the target is an intermediate segment of a compacted row, its only child
+    // is the directory represented by the rest of that row and its subtree.
+    if parent.is_some_and(|i| rows[i].path != dir) {
+        return end;
+    }
+    while slot < end {
+        let entry = &rows[slot];
+        let order = natural_cmp(&entry.name, name);
+        let order = if reverse { order.reverse() } else { order };
+        if entry.kind == EntryKind::File && !order.is_lt() {
+            break;
+        }
+        slot = entry.end;
+    }
+    slot
+}
+
+/// 滚动时固定在文件树顶部的目录层数上限（层，经验值）。
+///
+/// 实际层数还受 `App::tree_sticky_max` 限制：不超过文件树高度的 40%，避免固定行占去过多的显示空间。
+const STICKY_MAX: usize = 7;
+
+/// 固定在文件树顶部的一个目录。
+///
+/// 往下滚动时，顶部固定的各行是当前可见文件所在的各级目录；单击即可收起该目录，无需滚动回去查找。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct StickyRow {
+    /// 目录在文件树条目中的序号（从 0 起）。
+    pub index: usize,
+    /// 嵌套层级（从 0 起）。
+    ///
+    /// 未被向上推时，该层就是固定区域中从上数的第几行（从 0 起）。
+    pub level: usize,
+    /// 绘制位置。
+    ///
+    /// 该目录的最后几行即将滚出可见区域时，该目录会被下面的行向上推，可能有一部分
+    /// 落在文件树之外。
+    pub rect: Rect,
+}
+
+/// 文件树中某个纵坐标对应的槽位内容。
+enum TreeSlot {
+    /// 文件树条目，参数为条目序号（从 0 起）。
+    Entry(usize),
+    /// 新建时插进来输入名字的那一行。
+    Inserted,
+    /// 收起动画里正在收回的子行。
+    Removed,
+    /// 没有内容（空白）。
+    Empty,
+}
+
+/// 侧栏的显示动画：从露出比例 `from` 开始，朝 `Sidebar::visible` 对应的一端过渡。
+#[derive(Debug, Clone, Copy)]
+pub(in crate::app) struct SidebarMotion {
+    /// 起始的露出比例：0 为隐藏，1 为完全展开。
+    pub(in crate::app) from: f32,
+    /// 动画的时钟。
+    pub(in crate::app) clock: Clock,
+}
+
+/// 目录展开或收起的动画：子行从父行下方逐渐露出（或逐渐收回），下方的行随之移动，
+/// 父行的箭头同时转向。
+#[derive(Debug, Clone)]
+pub struct TreeMotion {
+    /// 展开或收起的目录是文件树的第几个条目（从 0 起）。
+    ///
+    /// 该目录之前的行不受影响，序号不变。
+    pub parent: usize,
+    /// 子行（连同展开着的子目录里的行）的行数。
+    pub count: usize,
+    /// 是否为展开；`false` 表示收起。
+    pub expanding: bool,
+    /// 收起时移除的子行，动画期间仍然绘制。
+    ///
+    /// 展开时为空，子行已经在文件树里。
+    pub removed: Vec<Entry>,
+    /// 动画的时钟。
+    pub(in crate::app) clock: Clock,
+}
+
+impl TreeMotion {
+    /// 返回子行已露出的比例：0 表示完全收起，1 表示完全展开。
+    pub fn reveal(&self) -> f32 {
+        let eased = self.clock.progress();
+        if self.expanding { eased } else { 1.0 - eased }
+    }
+
+    /// 返回子行在绘制时占用的槽位范围 `[起, 止)`，按展开后的样子计数；收起时包括正在收回的行。
+    pub fn block(&self) -> (usize, usize) {
+        (self.parent + 1, self.parent + 1 + self.count)
+    }
+
+    /// 返回尚未显示的子行所占的高度（逻辑像素）：其下方的行向上收起相应高度。
+    pub fn hidden(&self, row_height: f32) -> f32 {
+        (1.0 - self.reveal()) * self.count as f32 * row_height
+    }
+}
+
+impl App {
+    /// 返回侧栏露出的比例：0 为隐藏，1 为完全展开，动画中介于两者之间。
+    pub(in crate::app) fn sidebar_shown(&self) -> f32 {
+        let target = if self.panels.sidebar.visible {
+            1.0
+        } else {
+            0.0
+        };
+        let Some(motion) = self.panels.sidebar.motion else {
+            return target;
+        };
+        motion.clock.between(motion.from, target)
+    }
+
+    /// 用状态文件里记下的侧栏宽度（启动、新开窗口时）。
+    pub(crate) fn restore_panel_width(&mut self) {
+        self.panels.sidebar.width = self.state.panel_width.map_or_else(
+            || self.default_sidebar_width(),
+            |width| width.max(crate::theme::MIN_PANEL_WIDTH),
+        );
+    }
+
+    pub(in crate::app) fn default_sidebar_width(&self) -> f32 {
+        if self.writing_workspace() {
+            crate::theme::MIN_PANEL_WIDTH
+        } else {
+            crate::theme::DEFAULT_PANEL_WIDTH
+        }
+    }
+
+    /// 把侧栏宽度记进状态文件：以后打开的窗口、下次启动都用这个宽度。
+    pub(in crate::app) fn remember_panel_width(&mut self) {
+        let width = self.panels.sidebar.width.round();
+        self.update_state(|state| state.panel_width = Some(width));
+    }
+
+    /// 当前场景是否允许在侧栏中显示大纲视图。
+    pub(in crate::app) fn outline_view_available(&self) -> bool {
+        self.writing_workspace() && (self.notebook_sidebar() || self.config.outline != Some(false))
+    }
+
+    /// 记录侧栏的默认视图偏好（大纲或目录），供后续新窗口与再次打开文件时沿用。
+    pub(in crate::app) fn remember_sidebar_outline(&mut self, outline: bool) {
+        if self.state.sidebar_outline != outline {
+            self.update_state(|state| state.sidebar_outline = outline);
+        }
+    }
+
+    /// 当前活动文档是否为 Markdown（含后台加载中按扩展名识别的情况）。
+    pub(in crate::app) fn active_is_markdown(&self) -> bool {
+        self.editor.active().is_some_and(|doc| {
+            doc.preview_kind() == Some(momark_editor::PreviewKind::Markdown)
+                || doc
+                    .path
+                    .as_deref()
+                    .is_some_and(momark_preview::markdown::is_markdown)
+        })
+    }
+
+    /// 是否处于未打开目录也未打开文档的起始主页。
+    pub(crate) fn is_start_home(&self) -> bool {
+        self.writing_workspace()
+            && self.editor.workspace.is_none()
+            && self.editor.documents.is_empty()
+    }
+
+    /// 顶栏左侧的侧栏开关按钮是否显示（起始主页无侧栏，隐藏该按钮）。
+    pub(crate) fn sidebar_button_shown(&self) -> bool {
+        !self.is_start_home()
+    }
+
+    /// 墨记标签栏左侧「标题轨常驻切换」按钮是否显示。
+    pub(crate) fn heading_rail_button_shown(&self) -> bool {
+        self.writing_workspace() && !self.is_start_home()
+    }
+
+    /// 标题轨横线/常驻形态切换动画当前进度（`0.0` 横线模式 → `1.0` 常驻模式）。
+    pub(crate) fn heading_rail_progress(&self) -> f32 {
+        let target = if self.panels.sidebar.heading_rail_pinned {
+            1.0
+        } else {
+            0.0
+        };
+        let Some((from, clock)) = self.panels.sidebar.heading_rail_motion else {
+            return target;
+        };
+        let t = clock.progress_with(self.ui_tokens.motion.ease_panel);
+        from + (target - from) * t
+    }
+
+    /// 顶栏「标题轨常驻切换」按钮 3 条横线各自的缩放倍率（`0.42..=1.0`，错峰 0/30/60ms）。
+    pub(crate) fn heading_rail_line_scales(&self) -> [f32; 3] {
+        let target = if self.panels.sidebar.heading_rail_pinned {
+            1.0_f32
+        } else {
+            0.0_f32
+        };
+        let Some((from, clock)) = self.panels.sidebar.heading_rail_motion else {
+            let s = 0.42 + 0.58 * target;
+            return [s, s, s];
+        };
+        let elapsed_ms = clock.linear() * 380.0;
+        let bezier = self.ui_tokens.motion.ease_panel;
+        let mut out = [0.42_f32; 3];
+        for (i, slot) in out.iter_mut().enumerate() {
+            let delay = (i as f32) * 30.0;
+            let raw = ((elapsed_ms - delay) / (380.0 - delay)).clamp(0.0, 1.0);
+            let p = from + (target - from) * bezier.sample(raw);
+            *slot = 0.42 + 0.58 * p;
+        }
+        out
+    }
+
+    /// 切换墨记左侧标题轨的常驻展开状态，播放 420ms 面板展开动画；若此时文件抽屉打开则自动收起。
+    pub(in crate::app) fn toggle_heading_rail_pinned(&mut self) {
+        if !self.heading_rail_button_shown() {
+            return;
+        }
+        let from = self.heading_rail_progress();
+        self.panels.sidebar.heading_rail_pinned = !self.panels.sidebar.heading_rail_pinned;
+        if self.panels.sidebar.heading_rail_pinned && self.sidebar_open() {
+            self.set_sidebar(false);
+        }
+        let dur = self.ui_tokens.motion.heading_rail_morph;
+        self.panels.sidebar.heading_rail_motion = self.clock(dur).map(|clock| (from, clock));
+        self.sync_outline(web_time::Instant::now());
+        self.relayout();
+        self.request_redraw();
+    }
+
+    /// 侧栏是否处于显示状态（动画的目标状态）。
+    pub(crate) fn sidebar_open(&self) -> bool {
+        self.panels.sidebar.visible
+    }
+
+    /// 带动画地显示或隐藏侧栏。
+    ///
+    /// 动画中途反向时从当前位置继续。
+    pub(in crate::app) fn set_sidebar(&mut self, visible: bool) {
+        self.panels.sidebar.auto_hidden = false;
+        self.panels.sidebar.focus_hidden = false;
+        if visible == self.panels.sidebar.visible {
+            return;
+        }
+
+        let from = self.sidebar_shown();
+        self.panels.sidebar.visible = visible;
+        self.panels.sidebar.motion = self
+            .clock(SIDEBAR_ANIMATION)
+            .map(|clock| SidebarMotion { from, clock });
+        self.relayout();
+        self.request_redraw();
+    }
+
+    /// 窗口宽度跨越 [`SIDEBAR_AUTO_HIDE_WIDTH`] 时自动收起或恢复侧栏。
+    pub(in crate::app) fn sync_sidebar_for_width(&mut self, prev_w: f32, width: f32) {
+        if prev_w >= SIDEBAR_AUTO_HIDE_WIDTH
+            && width < SIDEBAR_AUTO_HIDE_WIDTH
+            && self.panels.sidebar.visible
+        {
+            let from = self.sidebar_shown();
+            self.panels.sidebar.visible = false;
+            self.panels.sidebar.auto_hidden = true;
+            self.panels.sidebar.motion = self
+                .clock(SIDEBAR_ANIMATION)
+                .map(|clock| SidebarMotion { from, clock });
+            if matches!(
+                self.focus,
+                Focus::Tree | Focus::Outline | Focus::GlobalQuery
+            ) {
+                self.focus = Focus::Editor;
+            }
+            self.request_redraw();
+        } else if self.panels.sidebar.auto_hidden && width >= SIDEBAR_AUTO_HIDE_WIDTH {
+            self.panels.sidebar.auto_hidden = false;
+            if !self.panels.sidebar.visible {
+                let from = self.sidebar_shown();
+                self.panels.sidebar.visible = true;
+                self.panels.sidebar.motion = self
+                    .clock(SIDEBAR_ANIMATION)
+                    .map(|clock| SidebarMotion { from, clock });
+                self.request_redraw();
+            }
+        }
+    }
+
+    /// 窗口建好时按现场恢复侧栏的开关：启动时恢复的目录在窗口创建之前打开。
+    ///
+    /// 侧栏直接到位，没有收起动画。
+    pub(in crate::app) fn restore_sidebar_for_window(&mut self) {
+        let session = self
+            .editor
+            .root()
+            .and_then(|root| self.state.session_for(root));
+        if self.is_start_home() {
+            self.panels.sidebar.visible = false;
+            self.panels.sidebar.motion = None;
+        }
+        if session.is_some_and(|session| session.sidebar_hidden) {
+            self.panels.sidebar.visible = false;
+            self.panels.sidebar.motion = None;
+        }
+        if self.editor.workspace.is_none()
+            && !self.is_start_home()
+            && !self.panels.sidebar.quick_open_outline
+            && let Some(open) = self.state.draft_sidebar_open
+        {
+            self.panels.sidebar.visible = open;
+            self.panels.sidebar.motion = None;
+            if open && self.state.sidebar_outline && self.outline_view_available() {
+                self.restore_sidebar_view();
+            }
+            return;
+        }
+        if !self.is_start_home() && self.state.sidebar_outline && self.outline_view_available() {
+            self.restore_sidebar_view();
+            if self.editor.workspace.is_none() && self.active_is_markdown() {
+                self.panels.sidebar.visible = true;
+                self.panels.sidebar.motion = None;
+            }
+        }
+        if std::mem::take(&mut self.panels.sidebar.quick_open_outline) {
+            self.open_sidebar_outline_for_markdown();
+            self.panels.sidebar.motion = None;
+        }
+    }
+
+    /// 焦点是否在侧栏里（文件树、搜索面板或提交视图）。
+    pub(in crate::app) fn focus_in_sidebar(&self) -> bool {
+        matches!(
+            self.focus,
+            Focus::Tree
+                | Focus::GlobalQuery
+                | Focus::GlobalReplace
+                | Focus::GlobalInclude
+                | Focus::GlobalExclude
+                | Focus::Results
+        )
+    }
+
+    /// 项目侧栏顶栏的视图按钮。笔记侧栏在目录栏提供自己的入口。
+    pub(crate) fn sidebar_views(&self) -> Vec<crate::layout::SidebarView> {
+        if self.writing_workspace() {
+            return Vec::new();
+        }
+        crate::layout::BASE_VIEWS.to_vec()
+    }
+
+    /// 顶栏里各视图切换图标的位置。
+    pub(crate) fn sidebar_tabs(&self) -> Vec<(Rect, crate::layout::SidebarView)> {
+        let views: Vec<_> = self
+            .sidebar_views()
+            .into_iter()
+            .map(|v| (v, self.view_tab_share(v)))
+            .collect();
+        crate::layout::view_tabs(self.layout.sidebar_button, self.layout.sidebar, &views)
+    }
+
+    /// 视图 `view` 那一段的显示比例。
+    pub(crate) fn view_tab_share(&self, _view: crate::layout::SidebarView) -> f32 {
+        1.0
+    }
+
+    /// 侧栏视图切换中 `view` 一段图标的不透明度，0 到 1。
+    pub(crate) fn view_tab_opacity(&self, _view: crate::layout::SidebarView) -> f32 {
+        1.0
+    }
+
+    /// 鼠标没在拖东西、侧栏也没在开合：可以在悬停的行上展开写不下的名字。
+    pub(crate) fn idle_pointer(&self) -> bool {
+        self.panels.sidebar.motion.is_none() && matches!(self.pointer.drag, crate::app::Drag::None)
+    }
+
+    /// 展开或收起文件树里第 `index` 行的目录，带动画。
+    ///
+    /// `expand` 为 `None` 时切换。
+    pub(in crate::app) fn set_dir_expanded(&mut self, index: usize, expand: Option<bool>) {
+        let Some(ws) = &mut self.editor.workspace else {
+            return;
+        };
+        let Some(entry) = ws.rows().get(index) else {
+            return;
+        };
+        let expanding = expand.unwrap_or(!entry.expanded);
+
+        if entry.kind != EntryKind::Dir || entry.expanded == expanding {
+            return;
+        }
+        self.change_dir(index, expanding, |ws| ws.toggle(index));
+    }
+
+    /// 递归展开或收起文件树里第 `index` 行的目录（`⌥` 单击），带动画：收起的目录展开到底，展开
+    /// 的目录连同各级子目录一起收起。目录太多只展开了一部分时提示。
+    pub(in crate::app) fn toggle_dir_recursively(&mut self, index: usize) {
+        let Some(entry) = self
+            .editor
+            .workspace
+            .as_ref()
+            .and_then(|w| w.rows().get(index))
+        else {
+            return;
+        };
+        if entry.kind != EntryKind::Dir {
+            return;
+        }
+        let expanding = !entry.expanded;
+        let mut limited = false;
+        self.change_dir(index, expanding, |ws| {
+            if expanding {
+                limited = ws.expand_recursively(index);
+            } else {
+                ws.collapse_recursively(index);
+            }
+        });
+        if limited {
+            self.flash(t!("workspace-tree-expand-limit", count = EXPAND_DIRS));
+        }
+    }
+
+    /// 用 `change` 展开（`expanding` 为真）或收起第 `index` 行的目录，播放子行露出或收起的动画。
+    fn change_dir(&mut self, index: usize, expanding: bool, change: impl FnOnce(&mut Workspace)) {
+        let Some(ws) = &mut self.editor.workspace else {
+            return;
+        };
+        let Some(entry) = ws.rows().get(index) else {
+            return;
+        };
+
+        // 收起前先保存子行：`index + 1..entry.end` 是它展开后的全部子孙。
+        let removed: Vec<Entry> = if expanding {
+            Vec::new()
+        } else {
+            ws.rows()[index + 1..entry.end].to_vec()
+        };
+        let before = ws.rows().len();
+        change(ws);
+        let count = ws.rows().len().abs_diff(before);
+
+        self.panels.tree.motion = self.clock(TREE_ANIMATION).map(|clock| TreeMotion {
+            parent: index,
+            count,
+            expanding,
+            removed,
+            clock,
+        });
+        self.request_redraw();
+    }
+
+    /// 让文件树、提交视图的改动列表和历史提交的文件列表按设置合并或逐级显示连续的单子目录。
+    pub(in crate::app) fn apply_compact_folders(&mut self) {
+        let compact = self.config.compact_folders != Some(false);
+        if let Some(ws) = &mut self.editor.workspace {
+            ws.set_compact(compact);
+        }
+        self.request_redraw();
+    }
+
+    /// 返回第 `index` 行里横坐标 `x` 处合并显示的目录；不在其中时返回 `None`。
+    pub(in crate::app) fn tree_segment_at(&self, index: usize, x: f32) -> Option<PathBuf> {
+        self.hits
+            .tree_segments
+            .iter()
+            .find(|(row, left, right, _)| *row == index && (*left..*right).contains(&x))
+            .map(|(.., path)| path.clone())
+    }
+
+    /// 按鼠标现在的位置更新悬停的合并目录；同一行内换到另一级时悬停目标不变，要在这里请求重画。
+    pub(in crate::app) fn track_tree_segment(&mut self) {
+        if self.hits.tree_segments.is_empty() && self.panels.tree.hover_segment.is_none() {
+            return;
+        }
+        let (x, y) = self.pointer.mouse;
+        let segment = matches!(self.hover_at(x, y), Hover::TreeRow(_))
+            .then(|| self.tree_row_at(y))
+            .flatten()
+            .and_then(|row| self.tree_segment_at(row, x));
+        if segment != self.panels.tree.hover_segment {
+            self.panels.tree.hover_segment = segment;
+            self.request_redraw();
+        }
+    }
+
+    /// 切换侧栏的显示（`⌘B`、`⌘1` 和顶栏按钮）。
+    ///
+    /// 显示时焦点交给文件树或搜索输入框，隐藏时还给编辑区；焦点在终端里时保持不变。
+    pub(in crate::app) fn toggle_sidebar(&mut self) {
+        if self.is_start_home() {
+            return;
+        }
+        self.set_sidebar(!self.panels.sidebar.visible);
+        if self.editor.workspace.is_none() {
+            let visible = self.panels.sidebar.visible;
+            self.update_state(|state| state.draft_sidebar_open = Some(visible));
+        }
+        self.focus = match (self.panels.sidebar.visible, self.panels.sidebar.view) {
+            (true, SidebarView::Files) if self.editor.workspace.is_some() => Focus::Tree,
+            (true, SidebarView::Files) => Focus::Editor,
+            (true, SidebarView::Outline) => Focus::Outline,
+            (true, SidebarView::Search) => Focus::GlobalQuery,
+            (false, _) if self.focus == Focus::Terminal => Focus::Terminal,
+            (false, _) => Focus::Editor,
+        };
+    }
+
+    /// 返回可能需要展开显示全名的文件树行序号：鼠标悬停在文件树的行或分隔条上时，
+    /// 鼠标纵坐标所在的行。
+    ///
+    /// 动画中和拖动时不展开，返回 `None`。
+    pub(crate) fn overflow_candidate(&self) -> Option<usize> {
+        let idle = self.panels.sidebar.motion.is_none() && matches!(self.pointer.drag, Drag::None);
+        // 拖动文件时没有悬停目标，放不下的名称同样要显示，才看得到、放得进那几级目录。
+        let pointing = matches!(self.pointer.hover, Hover::TreeRow(_) | Hover::Splitter)
+            || self.tree_dragging().is_some_and(|drag| drag.active);
+        let (_, y) = self.pointer.mouse;
+        let tree = self.layout.tree;
+
+        if !(idle && pointing && (tree.y..tree.bottom()).contains(&y)) {
+            return None;
+        }
+
+        // 展开、收起的动画中其他行在移动；正在展开、收起的这一行不动，继续显示完整名称。
+        let row = self.tree_row_at(y)?;
+        if self.notebook_sidebar()
+            && self.editor.workspace.as_ref()?.rows()[row].kind == EntryKind::Dir
+        {
+            return None;
+        }
+        match &self.panels.tree.motion {
+            Some(motion) if motion.parent != row => None,
+            _ => Some(row),
+        }
+    }
+
+    /// 文件树中 `y` 位置对应第几个条目；被固定在顶部的目录覆盖的区域算作该目录。
+    pub(in crate::app) fn tree_row_at(&self, y: f32) -> Option<usize> {
+        if let Some(sticky) = self.tree_sticky_at(y) {
+            return Some(sticky.index);
+        }
+        match self.tree_slot_at(y) {
+            TreeSlot::Entry(index) => Some(index),
+            _ => None,
+        }
+    }
+
+    /// 固定在顶部、位于 `y` 处的目录。
+    ///
+    /// 被推上去的层与其上一层重叠时，绘制在上方的是上一层。
+    pub(in crate::app) fn tree_sticky_at(&self, y: f32) -> Option<StickyRow> {
+        if y < self.layout.tree.y {
+            return None;
+        }
+        self.tree_sticky()
+            .into_iter()
+            .find(|s| (s.rect.y..s.rect.bottom()).contains(&y))
+    }
+
+    /// 纵坐标 `y` 是否在文件树最后一行下方的空白区域内。
+    pub(in crate::app) fn tree_blank_at(&self, y: f32) -> bool {
+        self.tree_sticky_at(y).is_none() && matches!(self.tree_slot_at(y), TreeSlot::Empty)
+    }
+
+    /// 返回文件树中纵坐标 `y` 处的槽位，不考虑固定在顶部的目录。
+    ///
+    /// 排布规则与绘制（`view/workspace/sidebar.rs` 的 `draw_tree`）相同：目录展开或收起的动画中，
+    /// 子行位置不变，只露出已显示的那一段，下方的行向上收起尚未显示的高度；正在收回的子行
+    /// 已不在文件树中，对应 [`TreeSlot::Removed`]；新建时插入的那一行也不是条目，
+    /// 对应 [`TreeSlot::Inserted`]。
+    fn tree_slot_at(&self, y: f32) -> TreeSlot {
+        let Some(ws) = self.editor.workspace.as_ref() else {
+            return TreeSlot::Empty;
+        };
+        let rows = ws.rows().len();
+        let row_height = self.tree_row_height();
+        let scroll = crate::layout::drawn_scroll(self.panels.tree.scroll);
+        let content_y = y - self.layout.tree.y + scroll;
+
+        if content_y < 0.0 {
+            return TreeSlot::Empty;
+        }
+
+        let motion = self.panels.tree.motion.as_ref().filter(|m| m.parent < rows);
+        let shift = motion.map_or(0.0, |m| {
+            let (_, end) = m.block();
+            let hidden = m.hidden(row_height);
+            if content_y >= end as f32 * row_height - hidden {
+                hidden
+            } else {
+                0.0
+            }
+        });
+        let v = ((content_y + shift) / row_height).floor() as usize;
+
+        // 新建时插入的那一行不是条目，该行下方的行在数据中的序号要减 1。
+        let v = match self.inserted_row() {
+            Some(at) if v == at => return TreeSlot::Inserted,
+            Some(at) if v > at => v - 1,
+            _ => v,
+        };
+
+        let index = match motion {
+            Some(m) if !m.removed.is_empty() && v >= m.block().0 => {
+                if v < m.block().1 {
+                    return TreeSlot::Removed;
+                }
+                v - m.removed.len()
+            }
+            _ => v,
+        };
+        if index < rows {
+            TreeSlot::Entry(index)
+        } else {
+            TreeSlot::Empty
+        }
+    }
+
+    /// 返回第 `index` 个条目所在行的上沿在窗口中的纵坐标（逻辑像素），排布规则与绘制相同。
+    pub(crate) fn tree_row_top(&self, index: usize) -> f32 {
+        self.tree_row_geometry(index).0.y
+    }
+
+    /// 返回普通树行的位置和裁剪区域，包含目录动画和新建输入行造成的偏移。
+    pub(crate) fn tree_row_geometry(&self, index: usize) -> (Rect, Rect) {
+        let rows = self
+            .editor
+            .workspace
+            .as_ref()
+            .map_or(0, |ws| ws.rows().len());
+        let motion = self.panels.tree.motion.as_ref().filter(|m| m.parent < rows);
+        let mut v = index;
+        if let Some(m) = motion.filter(|m| index > m.parent) {
+            v += m.removed.len();
+        }
+        if self.inserted_row().is_some_and(|at| v >= at) {
+            v += 1;
+        }
+        let block = motion.map(TreeMotion::block);
+        let row_height = self.tree_row_height();
+        let hidden = motion.map_or(0.0, |m| m.hidden(row_height));
+        let scroll = crate::layout::drawn_scroll(self.panels.tree.scroll);
+        tree_row_slot_at_height(self.layout.tree, scroll, v, block, hidden, row_height)
+    }
+
+    /// 返回文件树顶部最多固定的层数：不超过树高的 40%，也不超过 [`STICKY_MAX`]。
+    fn tree_sticky_max(&self) -> usize {
+        ((self.layout.tree.h * 0.4 / self.tree_row_height()).floor() as usize).min(STICKY_MAX)
+    }
+
+    /// 返回固定在文件树顶部的目录，外层在前。
+    ///
+    /// 逐层向下查找：已经固定了 n 层时，取紧挨着这些层下方露出的那一行；该行在第 n 层的上级
+    /// 目录就是下一个固定的目录；如果该行本身是已展开的目录，且上沿已滚到固定区域之下，则
+    /// 固定该行自己。目录最后一行的下沿滚到固定位置之下时，该目录被向上推；被推上去的这一层
+    /// 之下不再固定其他目录。
+    pub(crate) fn tree_sticky(&self) -> Vec<StickyRow> {
+        let Some(ws) = self.editor.workspace.as_ref() else {
+            return Vec::new();
+        };
+        let rows = ws.rows();
+        let tree = self.layout.tree;
+        let mut stack: Vec<StickyRow> = Vec::new();
+        let row_height = self.tree_row_height();
+
+        while stack.len() < self.tree_sticky_max() {
+            let level = stack.len();
+            let top = tree.y + level as f32 * row_height;
+            // 露出的是输入名字的那一行时，取它所在的目录；是正在收回的子行时，取被收起的目录。
+            let first = match self.tree_slot_at(top) {
+                TreeSlot::Entry(index) => index,
+                TreeSlot::Inserted => {
+                    let Some(parent) = self
+                        .panels
+                        .name_input
+                        .as_ref()
+                        .and_then(|input| ws.row_of(&input.dir))
+                    else {
+                        break;
+                    };
+                    parent
+                }
+                TreeSlot::Removed => match &self.panels.tree.motion {
+                    Some(m) => m.parent,
+                    None => break,
+                },
+                TreeSlot::Empty => break,
+            };
+
+            let entry = &rows[first];
+            // 顺着上级往上走到第 `level` 层，不往回扫一整段兄弟行。
+            let index = if entry.depth > level {
+                let mut i = first;
+                while rows[i].depth > level
+                    && let Some(parent) = rows[i].parent
+                {
+                    i = parent;
+                }
+                if rows[i].depth != level {
+                    break;
+                }
+                i
+            } else if entry.depth == level
+                && entry.kind == EntryKind::Dir
+                && entry.expanded
+                && self.tree_row_top(first) < top - 0.5
+            {
+                first
+            } else {
+                break;
+            };
+
+            let count = rows[index].end - index - 1;
+            if count == 0 {
+                break;
+            }
+            let bottom = self.tree_row_top(index + count) + row_height;
+            let y = top.min(bottom - row_height);
+            stack.push(StickyRow {
+                index,
+                level,
+                rect: Rect::new(tree.x, y, tree.w, row_height),
+            });
+            if y < top {
+                break;
+            }
+        }
+
+        stack
+    }
+
+    /// 点击固定在顶部的目录时先调用：滚动文件树，使该目录的实际行（条目 `index`）停在该目录被
+    /// 固定的位置（第 `level` 层，从 0 起），画面看起来没有移动；之后再展开或收起。
+    pub(super) fn settle_sticky(&mut self, index: usize, level: usize) {
+        let target = self.layout.tree.y + level as f32 * self.tree_row_height();
+        self.panels.tree.scroll =
+            (self.panels.tree.scroll + self.tree_row_top(index) - target).max(0.0);
+    }
+
+    /// 返回新建时插入文件树的那一行所在的槽位序号。
+    fn inserted_row(&self) -> Option<usize> {
+        self.panels.name_input.as_ref().map(|e| e.index)
+    }
+
+    /// 返回第 `index` 个条目绘制在第几个槽位：位于新建时插入的那一行之后的条目向下挪一格。
+    pub(crate) fn tree_slot_of(&self, index: usize) -> usize {
+        match self.inserted_row() {
+            Some(at) if index >= at => index + 1,
+            _ => index,
+        }
+    }
+
+    /// 滚动文件树，使第 `index` 个条目可见；已经可见时不动，`center` 为 `true` 时把该条目放到中间。
+    ///
+    /// 条目滚到上方时，该条目的各级上级目录会固定在顶部，因此要停在这些固定行之下，不能被盖住。
+    pub(in crate::app) fn scroll_tree_to(&mut self, index: usize, center: bool) {
+        let depth = self
+            .editor
+            .workspace
+            .as_ref()
+            .and_then(|ws| ws.rows().get(index))
+            .map_or(0, |e| e.depth);
+        self.scroll_tree_to_slot(self.tree_slot_of(index), depth, center);
+    }
+
+    /// 滚动文件树，使第 `slot` 个槽位可见，该槽位位于第 `depth` 层。
+    ///
+    /// 新建时插入的那一行还没有条目序号，用槽位定位。
+    fn scroll_tree_to_slot(&mut self, slot: usize, depth: usize, center: bool) {
+        let tree_h = (self.layout.tree.h
+            - if self.notebook_sidebar() {
+                super::notebook::FOOTER
+            } else {
+                0.0
+            })
+        .max(0.0);
+        let row_height = self.tree_row_height();
+        let y = slot as f32 * row_height;
+        let above = depth.min(self.tree_sticky_max()) as f32 * row_height;
+        let visible = y >= self.panels.tree.scroll + above
+            && y + row_height <= self.panels.tree.scroll + tree_h;
+
+        let before = self.panels.tree.scroll;
+        self.panels.tree.scroll = match (visible, center) {
+            (true, _) => self.panels.tree.scroll,
+            (false, true) => (y - tree_h / 2.0).max(0.0),
+            (false, false) => {
+                scroll_to_show(self.panels.tree.scroll, y - above, y + row_height, tree_h).max(0.0)
+            }
+        };
+        if !self.sidebar_flat_list() {
+            self.glide_pane(ScrollTarget::Tree, before);
+        }
+    }
+
+    /// 在文件树里展开并选中当前文件。
+    ///
+    /// 差异标签自身没有路径，取其对应的磁盘文件（[`DiffView::disk_path`]）；没有对应的磁盘
+    /// 文件时保持原有的选中。
+    ///
+    /// [`DiffView::disk_path`]: momark_editor::diff_view::DiffView::disk_path
+    pub(super) fn reveal_active(&mut self) {
+        let path = self.editor.active().and_then(|d| {
+            let disk = || d.diff.as_deref().and_then(|v| v.disk_path());
+            d.path.as_deref().or_else(disk).map(Path::to_path_buf)
+        });
+        if let Some(path) = path {
+            self.reveal_path(&path);
+        }
+    }
+
+    /// 在文件树里展开并选中 `path`，滚到能看见的地方。
+    pub(in crate::app) fn reveal_path(&mut self, path: &Path) {
+        let Some(ws) = &mut self.editor.workspace else {
+            return;
+        };
+
+        ws.reveal(path);
+        let selected = ws.selected;
+
+        // 侧栏显示搜索、大纲或平铺列表时文件树不在屏幕上，只展开、选中，切回文件树后再滚动。
+        if self.panels.sidebar.view != SidebarView::Files || self.sidebar_flat_list() {
+            return;
+        }
+
+        if let Some(index) = selected {
+            self.scroll_tree_to(index, true);
+        }
+    }
+
+    /// 在文件树中插入一行用于输入名字，`folder` 为 `true` 时新建目录，否则新建文件。
+    ///
+    /// 有默认文件名时按名称定位输入行，否则放在目标目录子树的第一行。目标目录尚未展开时先展开。
+    /// 没有打开目录时在状态栏提示。
+    pub(in crate::app) fn start_new_entry(&mut self, folder: bool) {
+        let kind = if folder {
+            EntryKind::Dir
+        } else {
+            EntryKind::File
+        };
+        self.open_new_entry(kind, TextField::default(), None);
+    }
+
+    /// 与新建文件相同，插入一行用于输入名字，新文件的内容为 `contents`（粘贴的文本或图片）。
+    ///
+    /// 输入框中填好建议的名字 `name`，并选中扩展名之前的部分，直接键入即替换主名；
+    /// 按 `↩` 用该名字新建。
+    pub(in crate::app) fn start_pasted_entry(&mut self, name: String, contents: Vec<u8>) {
+        self.open_new_entry(EntryKind::File, filename_field(&name), Some(contents));
+    }
+
+    /// 插入输入名字的那一行：新建 `kind`，输入框为 `field`，新文件的内容为 `contents`。
+    fn open_new_entry(&mut self, kind: EntryKind, field: TextField, contents: Option<Vec<u8>>) {
+        self.bars.goto_input = None;
+        let notebook = self.notebook_sidebar();
+        let Some(ws) = self.editor.workspace.as_mut() else {
+            self.flash(momark_i18n::t!("workspace-open-folder-first"));
+            return;
+        };
+
+        let dir = ws.target_dir();
+        let at = ws.row_of(&dir);
+        let (index, depth) = match at {
+            Some(at) => (at + 1, ws.rows()[at].depth + 1),
+            None if dir == ws.root => (0, 0),
+            // 目标目录来自选中的那一行（它自己或它的上一级），一定在文件树中。
+            None => return,
+        };
+
+        let collapsed = at.filter(|&at| !ws.rows()[at].expanded);
+        let (index, field) = if notebook && kind == EntryKind::File && contents.is_none() {
+            // Reveal the sorted slot immediately so the focused field isn't clipped by the fold animation.
+            if let Some(at) = collapsed {
+                ws.toggle(at);
+            }
+            self.panels.tree.motion = None;
+            let name = untitled_note_name(&dir);
+            (
+                new_file_slot(
+                    ws.rows(),
+                    at,
+                    &dir,
+                    &name,
+                    self.panels.sidebar.reverse_name_order,
+                ),
+                filename_field(&name),
+            )
+        } else {
+            if let Some(at) = collapsed {
+                self.set_dir_expanded(at, Some(true));
+            }
+            (index, field)
+        };
+        self.panels.tree.scroll_x = 0.0;
+        self.panels.name_input = Some(NameInput {
+            dir,
+            kind,
+            index,
+            depth,
+            field,
+            error: None,
+            contents,
+        });
+        self.focus = Focus::Prompt;
+        self.ime.field_preedit.clear();
+        self.scroll_tree_to_slot(index, depth, false);
+        self.relayout();
+        self.request_redraw();
+    }
+
+    /// 关闭文件树中输入名字的那一行，不新建。
+    pub(in crate::app) fn close_name_input(&mut self) {
+        self.panels.name_input = None;
+        self.ime.field_preedit.clear();
+        // 焦点不能留在已经不存在的输入框上；跳转条同样使用 `Focus::Prompt`，
+        // 跳转条打开时保持焦点不变。
+        if self.focus == Focus::Prompt && self.bars.goto_input.is_none() {
+            self.focus = Focus::Tree;
+        }
+        self.relayout();
+        self.request_redraw();
+    }
+
+    /// 其他输入部件要获得焦点时调用（跳转条、查找条、快速打开、搜索面板、设置）。
+    ///
+    /// 文件树中正在输入的名字与点击其他位置时一样先提交；提交失败（名字不合法）则放弃。
+    /// 跳转条与名字输入共用 `Focus::Prompt`，按键只会输入到其中一个里，因此两者不能同时打开。
+    pub(in crate::app) fn finish_name_input(&mut self) {
+        if self.panels.name_input.is_some() {
+            self.submit_name_input();
+        }
+        if self.panels.name_input.is_some() {
+            self.close_name_input();
+        }
+    }
+
+    /// 返回文件树中输入名字那一行在窗口中的矩形；不在可见范围内时返回 `None`。
+    pub(in crate::app) fn name_input_rect(&self) -> Option<Rect> {
+        let entry = self.panels.name_input.as_ref()?;
+        let tree = self.layout.tree;
+        let scroll = crate::layout::drawn_scroll(self.panels.tree.scroll);
+        let row_height = self.tree_row_height();
+        let y = tree.y + entry.index as f32 * row_height - scroll;
+        let rect = Rect::new(tree.x, y, tree.w, row_height);
+        (rect.bottom() > tree.y && rect.y < tree.bottom()).then_some(rect)
+    }
+
+    /// 提交输入的新建名称。
+    ///
+    /// 失败时输入行保留，原因显示在名字右边。
+    pub(in crate::app) fn submit_name_input(&mut self) {
+        let Some(entry) = self.panels.name_input.take() else {
+            return;
+        };
+        let input = entry.field.text().to_owned();
+
+        if input.trim().is_empty() {
+            self.close_name_input();
+            return;
+        }
+
+        let Some(root) = self.folder_root(&entry.dir) else {
+            self.flash(momark_i18n::t!("workspace-open-folder-first"));
+            self.relayout();
+            self.request_redraw();
+            return;
+        };
+        let (dir, contents) = (entry.dir.clone(), entry.contents.clone());
+        let name = input.trim().trim_matches('/');
+        let basename = name.rsplit('/').next().unwrap_or_default();
+        let name = if self.notebook_sidebar()
+            && entry.kind == EntryKind::File
+            && contents.is_none()
+            && !matches!(basename, "" | "." | "..")
+            && Path::new(basename).extension().is_none()
+        {
+            format!("{name}.md")
+        } else {
+            input.clone()
+        };
+        let kind = match contents {
+            Some(_) => EntryKind::File,
+            None => entry.kind,
+        };
+        let created =
+            momark_editor::create_at(&root, &dir, &name, kind, contents.as_deref().unwrap_or(&[]));
+        self.entry_created(entry, created);
+    }
+
+    /// 新建完成：成功时更新文件树并打开新建的文件，失败时恢复输入行并显示原因。
+    fn entry_created(&mut self, mut entry: NameInput, created: std::io::Result<PathBuf>) {
+        match created {
+            Ok(path) => {
+                if let Some(ws) = &mut self.editor.workspace {
+                    ws.created(&path);
+                    if let Some(index) = ws.selected {
+                        self.scroll_tree_to(index, false);
+                    }
+                }
+
+                self.focus = if entry.kind == EntryKind::Dir {
+                    Focus::Tree
+                } else {
+                    Focus::Editor
+                };
+
+                if entry.kind == EntryKind::File {
+                    self.open_path_then(&path, |app| {
+                        if app.markdown_live() {
+                            app.start_live_editing();
+                        }
+                        app.select(0, 0);
+                    });
+                }
+
+                // 一次可能创建多级目录，文件表从新建的最上一级开始更新。
+                let top = path
+                    .strip_prefix(&entry.dir)
+                    .ok()
+                    .and_then(|relative| relative.components().next())
+                    .map(|first| entry.dir.join(first));
+                self.picker_touched(top.into_iter().collect());
+                self.notebook_search_changed(false, std::slice::from_ref(&path));
+            }
+            Err(e) => {
+                entry.error = Some(e.to_string());
+                self.panels.name_input = Some(entry);
+                self.focus = Focus::Prompt;
+            }
+        }
+
+        self.relayout();
+        self.request_redraw();
+    }
+
+    /// 在工具栏的「⋯」下方弹出系统菜单，列出收起的工具。
+    pub(in crate::app) fn open_tree_tools_menu(&mut self) {
+        let Some(more) = self.hits.tree_more else {
+            return;
+        };
+        self.open_button_menu(
+            crate::app::input::context_menu::MenuButton::TreeMore,
+            crate::app::input::context_menu::MenuTarget::TreeTools,
+            crate::app::input::context_menu::menu_below(more),
+        );
+    }
+
+    /// 执行文件树工具栏上的工具 `tool`。
+    pub(in crate::app) fn run_tree_tool(&mut self, tool: TreeTool) {
+        match tool {
+            TreeTool::NewFile => self.start_new_entry(false),
+            TreeTool::NewFolder => self.start_new_entry(true),
+            TreeTool::Refresh => {
+                if let Some(ws) = &mut self.editor.workspace {
+                    ws.refresh();
+                    self.panels.tree.motion = None;
+                    self.clamp_tree_scroll();
+                }
+
+                self.picker_invalidate();
+            }
+            TreeTool::CollapseAll => {
+                if let Some(ws) = &mut self.editor.workspace {
+                    ws.collapse_all();
+                    self.panels.tree.motion = None;
+                    self.panels.tree.scroll = 0.0;
+                    self.panels.tree.scroll_x = 0.0;
+                }
+            }
+            TreeTool::Locate => {
+                if self.editor.active.is_none() {
+                    self.flash(momark_i18n::t!("workspace-no-open-file"));
+                    return;
+                }
+
+                self.focus = Focus::Tree;
+                self.reveal_active();
+            }
+        }
+
+        self.request_redraw();
+    }
+
+    /// 行数变化之后（刷新、删除、切回文件树）把纵向滚动位置限制回有效范围。
+    ///
+    /// 绘制时也会限制（那里还要计入动画）；这里先限制一次，使下一帧绘制之前的点击和悬停
+    /// 按正确的行计算。
+    pub(in crate::app) fn clamp_tree_scroll(&mut self) {
+        let rows = self.editor.workspace.as_ref().map_or(0, |w| w.rows().len());
+        self.panels.tree.scroll = self
+            .panels
+            .tree
+            .scroll
+            .clamp(0.0, self.tree_max_scroll(rows));
+    }
+
+    /// 返回文件树可滚到的位置，末尾留一行空白。
+    pub(in crate::app) fn tree_max_scroll(&self, rows: usize) -> f32 {
+        (self.tree_content_height(rows) - self.layout.tree.h).max(0.0)
+    }
+
+    pub(crate) fn tree_content_height(&self, rows: usize) -> f32 {
+        let base = (rows as f32 + 1.0) * self.tree_row_height();
+        if self.notebook_sidebar() {
+            base + super::notebook::FOOTER
+        } else {
+            base
+        }
+    }
+
+    pub(crate) fn tree_row_height(&self) -> f32 {
+        if self.notebook_sidebar() {
+            32.0
+        } else {
+            TREE_ROW
+        }
+    }
+
+    /// 文件树禁止横向滚动，最大横向滚动量恒为 0。
+    pub(in crate::app) fn tree_max_scroll_x(&self) -> f32 {
+        0.0
+    }
+
+    /// 把文件树的横向滚动位置固定在 0。
+    pub(crate) fn clamp_tree_scroll_x(&mut self) {
+        self.panels.tree.scroll_x = self
+            .panels
+            .tree
+            .scroll_x
+            .clamp(0.0, self.tree_max_scroll_x());
+    }
+}
+
+/// 文件树的界面状态：滚动位置、工具栏与行的命中区域、展开收起与拖动的过程。
+pub struct TreeState {
+    pub(crate) cloud: crate::app::workspace::cloud::CloudRows,
+    /// 鼠标所在文件树行的名字显示不全时，叠加在编辑区上方绘制的区域，以及该行的序号。
+    pub(crate) overflow: Option<(Rect, usize)>,
+    /// 文件树的纵向滚动量（逻辑像素）。
+    pub(crate) scroll: f32,
+    /// 文件树的横向滚动量；缩进、图标和名字整体向左移动。
+    pub(crate) scroll_x: f32,
+    /// 文件树中最宽一行的内容宽度，横向滚动范围和滑块据此计算；绘制时测量。
+    pub(crate) content_w: f32,
+    /// 鼠标所在的合并显示目录；鼠标不在合并显示的目录上时为 `None`。
+    pub(crate) hover_segment: Option<PathBuf>,
+    /// 文件树各行名字的过渡状态。
+    pub(crate) labels: crate::app::workspace::tree_label::TreeLabels,
+    /// 文件树中连续键入的字符与最后一次键入的时刻，用于跳到名称以这些字符开头的行
+    /// （`App::on_key_tree`）。
+    pub(crate) typed: Option<(String, web_time::Instant)>,
+    /// 目录展开、收起的动画。
+    pub(crate) motion: Option<TreeMotion>,
+    /// 悬停单图标淡换、同目录拖拽让位弹簧与浮卡回归动画。
+    pub(crate) fx: crate::app::workspace::tree_drag::TreeFx,
+    /// 在文件树中按住的项；拖动该项可移动到其他目录。
+    pub(crate) drag: Option<crate::app::workspace::tree_drag::TreeDrag>,
+    /// 正在后台重读的、文件树中被其他程序修改的目录。
+    pub(in crate::app) scans: crate::app::workspace::watch::TreeScans,
+    /// 正在后台进行的复制（拖入、粘贴）。
+    pub(in crate::app) copies: crate::app::workspace::copying::Copies,
+    /// 测试中代替系统拖放：最近一次拖出窗口的各项。
+    #[cfg(test)]
+    pub(crate) dragged_out: Vec<PathBuf>,
+}
+
+impl Default for TreeState {
+    fn default() -> Self {
+        Self {
+            cloud: Default::default(),
+            overflow: None,
+            scroll: 0.0,
+            scroll_x: 0.0,
+            content_w: 0.0,
+            hover_segment: None,
+            labels: Default::default(),
+            typed: None,
+            motion: None,
+            fx: Default::default(),
+            drag: None,
+            scans: Default::default(),
+            copies: Default::default(),
+            #[cfg(test)]
+            dragged_out: Vec::new(),
+        }
+    }
+}

@@ -1,0 +1,32 @@
+Freq (Hz),Nearest Pitch,Wavelength (m),Untreated RT60 (s),Treated RT60 (s),Mode Delta (dB),Instrument Band,Treatment Note
+20,E0,17.15,1.42,0.88,-9.8,Sub-bass rumble,Below room dimensions (pressure zone)
+25,G#0,13.72,1.35,0.79,-9.0,Pipe organ / 5-string bass,Pressure boundary rise near front wall
+31.5,B0,10.89,1.28,0.68,-5.5,Sub-synth fundamental,First length axial mode nearby (35.7 Hz)
+40,E1,8.58,1.18,0.54,+2.0,4-string bass E1 (41.2 Hz),Corner broadband trap begins attenuating
+50,G1,6.86,1.12,0.44,+8.8,Kick drum sub weight,Width/length coupling; tuned membrane trap
+63,B1,5.44,1.06,0.39,+11.4,Tuba / Bass guitar,Strong (1-0-0)+(0-1-0) axial peak damped -8.8 dB
+80,E2,4.29,0.92,0.34,+6.2,Bass / Kick punch,Subwoofer crossover point (80 Hz Linkwitz-Riley)
+100,G2,3.43,0.78,0.31,-1.5,Vocal chest / Cello low,Floor-ceiling axial null mitigated by cloud
+125,B2,2.74,0.84,0.29,-14.2,Acoustic guitar body,SBIR front-wall cancel; speakers moved closer
+160,E3,2.14,0.71,0.28,+7.6,Snare fundamental / Piano low,Upper-bass mud region; porous corner trap
+200,G3,1.72,0.64,0.27,+3.1,Baritone vocal / Viola,Schroeder crossover (~188 Hz) to diffuse field
+250,B3,1.37,0.58,0.26,-5.4,Warmth / Brass fundamentals,Desk bounce notch reduced via 15° tilt
+315,D#4,1.09,0.54,0.25,+3.9,Piano middle register,10 cm mineral wool side-wall first reflection
+400,G4,0.86,0.51,0.24,-2.8,Woodwind core / Horns,Balanced diffuse decay achieved
+500,B4,0.69,0.49,0.24,+2.2,Boxiness check band,Broadband ceiling cloud active
+630,D#5,0.54,0.47,0.23,-3.5,Guitar midrange bite,Sidewall specular reflection eliminated
+800,G5,0.43,0.46,0.23,+1.8,Snare crack / Nasal zone,Symmetric left-right reflection matching
+1000,B5,0.34,0.45,0.22,+0.4,Reference 1 kHz calibration,Target RT60 0.22 s across midband
+1250,D#6,0.27,0.44,0.22,-2.1,Lead vocal articulation,Rear QRD-7 diffuser scatters late energy
+1600,G6,0.21,0.43,0.21,+2.6,Piano hammer attack,Smooth off-axis waveguide transition
+2000,B6,0.17,0.41,0.21,-1.4,Upper-mid ear sensitivity,Avoid over-damping with slatted fronts
+2500,D#7,0.14,0.40,0.21,+1.9,Vocal presence / Crispness,Fletcher-Munson peak sensitivity band
+3150,G7,0.11,0.39,0.20,-2.4,Consonant clarity / Strings,Slatted wood face preserves liveliness
+4000,B7,0.09,0.38,0.20,+1.2,Electric guitar pick attack,Zero flutter echo on clap test
+5000,D#8,0.07,0.36,0.20,-1.8,Sibilance monitoring,Critical vocal de-essing band
+6300,G8,0.05,0.34,0.19,+0.9,Hi-hat & ride definition,Even stereo phantom center stability
+8000,B8,0.04,0.32,0.19,-1.5,Cymbal shimmer / Sibilance,Gentle HF air roll-off matches room curve
+10000,D#9,0.03,0.29,0.18,-2.2,Brilliance & harmonic air,Tweeter waveguide dispersion consistent
+12500,G9,0.03,0.26,0.17,-3.1,Ribbon / Condenser air band,Natural air absorption begins contributing
+16000,B9,0.02,0.22,0.16,-4.5,Upper harmonic sheen,Smooth HF decay without deadening
+20000,D#10,0.02,0.19,0.15,-6.2,Ultrasonic boundary,Near limit of human auditory threshold

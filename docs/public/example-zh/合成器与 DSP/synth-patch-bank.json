@@ -1,0 +1,45 @@
+{
+  "bankName": "Northbridge Analog & FM Patches",
+  "formatVersion": 2,
+  "patches": [
+    {
+      "id": "warm-tape-brass",
+      "name": "1978 Poly Brass",
+      "engine": "Subtractive",
+      "voices": 6,
+      "unison": { "enabled": true, "detuneCents": 7.5, "stereoSpread": 0.45 },
+      "oscillators": [
+        { "id": "osc1", "shape": "Sawtooth", "octave": 0, "level": 0.85, "pulseWidth": 0.5 },
+        { "id": "osc2", "shape": "Pulse", "octave": 0, "detuneCents": 4.0, "level": 0.62, "pulseWidth": 0.34 }
+      ],
+      "filter": {
+        "topology": "24dB Ladder",
+        "cutoffHz": 1420,
+        "resonance": 0.28,
+        "keyTracking": 0.65,
+        "envAmount": 0.54
+      },
+      "envelopes": {
+        "amp": { "attackMs": 28, "decayMs": 420, "sustain": 0.78, "releaseMs": 360 },
+        "filter": { "attackMs": 55, "decayMs": 680, "sustain": 0.36, "releaseMs": 410 }
+      },
+      "modulation": [
+        { "source": "LFO1 (0.45 Hz Sine)", "target": "Osc2 Pitch", "depth": 0.08 },
+        { "source": "Aftertouch", "target": "Filter Cutoff", "depth": 0.32 }
+      ]
+    },
+    {
+      "id": "glass-fm-tines",
+      "name": "DX7 Crystal Tines",
+      "engine": "6-Op FM",
+      "algorithm": 5,
+      "operators": [
+        { "op": 1, "role": "Carrier", "ratio": 1.0, "level": 99 },
+        { "op": 2, "role": "Modulator", "ratio": 14.0, "level": 58, "decayMs": 95 },
+        { "op": 3, "role": "Carrier", "ratio": 1.0, "level": 84 },
+        { "op": 4, "role": "Modulator", "ratio": 1.0, "level": 72, "feedback": 3 }
+      ],
+      "chorus": { "mode": "BBD Stereo", "rateHz": 0.62, "mix": 0.34 }
+    }
+  ]
+}

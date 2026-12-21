@@ -1,0 +1,439 @@
+//! Markdown 预览的滚动：锚点跳转、表格的横向滚动，以及与源代码一侧的同步。
+
+use web_time::{Duration, Instant};
+
+use super::*;
+
+/// 分帧排版的状态，见 [`Later`](super::laid::Later)。
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct CatchUp {
+    /// 一帧中排版视口之外的块的时限；`None` 时取
+    /// [`LAYOUT_BUDGET`](super::laid::LAYOUT_BUDGET)，测试中不设时限。
+    budget: Option<Duration>,
+    /// 本帧绘制后是否仍有沿用旧结果的块；为真时逐帧重绘，直到全部排完。
+    pending: bool,
+}
+
+impl CatchUp {
+    /// 返回本帧排版视口之外的块的截止时刻。
+    fn deadline(&self) -> Instant {
+        let default = if cfg!(test) {
+            Duration::from_secs(3600)
+        } else {
+            super::laid::LAYOUT_BUDGET
+        };
+        Instant::now() + self.budget.unwrap_or(default)
+    }
+}
+
+impl MarkdownPreview {
+    /// 开始新的一帧绘制前，清除上一帧遗留的分帧补排标记。
+    pub(crate) fn begin_frame(&mut self) {
+        self.catch_up.pending = false;
+    }
+
+    /// 返回本帧分帧排版视口外块的截止时刻。
+    pub(crate) fn catch_up_deadline(&self) -> Instant {
+        self.catch_up.deadline()
+    }
+
+    /// 本帧排版完成后记录是否仍有未补排的块。
+    pub(crate) fn finish_catch_up(&mut self, pending: bool) {
+        self.catch_up.pending = pending;
+    }
+
+    /// 预览是否有正在进行的过渡动画或分帧补排任务。
+    pub(crate) fn animating(&self) -> bool {
+        self.catch_up.pending || self.anchor_flash.is_some()
+    }
+
+    /// 清除已经播放完成的预览过渡时钟。
+    pub(crate) fn settle_animations(&mut self) {
+        if self.anchor_flash.is_some_and(|(_, clock)| clock.done()) {
+            self.anchor_flash = None;
+        }
+        if self.motion.as_ref().is_some_and(|m| m.clock.done()) {
+            self.motion = None;
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_catch_up_budget(&mut self, budget: Option<Duration>) {
+        self.catch_up.budget = budget;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_catch_up_pending(&self) -> bool {
+        self.catch_up.pending
+    }
+
+    /// 窗口坐标 `(x, y)` 是否落在预览正文栏内，或落在可横向展开的宽表格可视区域内。
+    pub(crate) fn in_content_at(&self, x: f32, y: f32) -> bool {
+        let (area_y, scroll) = (self.area.y, self.scroll());
+        self.session
+            .layout
+            .as_ref()
+            .is_none_or(|laid| laid.in_content_at(area_y, scroll, x, y))
+    }
+
+    /// 预览上窗口坐标 `(x, y)` 处是整份文字里的第几个字符。
+    pub(crate) fn offset_at(&self, x: f32, y: f32) -> Option<usize> {
+        self.session
+            .layout
+            .as_ref()?
+            .offset_at(self.area.y, self.scroll(), x, y)
+            .map(|offset| offset.0)
+    }
+
+    /// 预览上窗口坐标 `(x, y)` 处的字在原文中的字节偏移。
+    pub(crate) fn source_at(&self, x: f32, y: f32) -> Option<usize> {
+        self.session
+            .layout
+            .as_ref()?
+            .source_at(self.area.y, self.scroll(), x, y)
+    }
+
+    /// 把窗口坐标 `(x, y)` 处可横向滚动的表格横向滚动 `dx`，返回是否滚动了。
+    pub(crate) fn scroll_table(&mut self, x: f32, y: f32, dx: f32) -> bool {
+        let (area_y, scroll) = (self.area.y, self.scroll());
+        let Some(key) = self
+            .session
+            .layout
+            .as_mut()
+            .and_then(|laid| laid.scroll_table(area_y, scroll, x, y, dx))
+        else {
+            return false;
+        };
+        self.last_table = Some(key);
+        true
+    }
+
+    /// 整份文字里第 `offset` 个字符所在那一行的上边缘。
+    pub(crate) fn offset_top(&self, offset: usize) -> Option<f32> {
+        self.session.layout.as_ref()?.offset_top(offset)
+    }
+
+    /// 整份排版文字（各块文字拼起来）。
+    pub(crate) fn full_text(&self) -> Option<String> {
+        self.session.layout.as_ref().map(laid::Laid::full_text)
+    }
+
+    /// 锚点 `anchor`（标题、脚注、脚注引用）的上边缘和高度。
+    pub(crate) fn anchor_box(&self, anchor: &str) -> Option<(f32, f32)> {
+        let anchor = percent_decode(anchor).to_lowercase();
+        self.session.layout.as_ref()?.anchor_box(&anchor)
+    }
+
+    /// 锚点 `anchor` 在内容里的高度。
+    pub(crate) fn anchor_top(&self, anchor: &str) -> Option<f32> {
+        let anchor = percent_decode(anchor).to_lowercase();
+        self.session.layout.as_ref()?.anchor_top(&anchor)
+    }
+}
+
+impl App {
+    /// 计算全文 Markdown 预览中跳转目标的纵向滚动偏移（逻辑像素）。
+    ///
+    /// 返回值减去了文档顶部内边距 `pad` 并下限夹紧到 `0.0`：文档顶部的第一个标题停在 `0.0`，
+    /// 后续标题滚动到视口顶部下方留有 `pad` 高度的位置，避免标题贴边显示。
+    fn markdown_heading_scroll_target(
+        &self,
+        byte: Option<usize>,
+        line: usize,
+        line_count: usize,
+    ) -> Option<f32> {
+        let laid = self.preview.markdown.session.layout.as_ref()?;
+        let y = byte
+            .and_then(|b| laid.source_top(b))
+            .unwrap_or_else(|| laid.y_of_line(line as f32, line_count));
+        Some(laid.content_y(y).max(0.0))
+    }
+
+    /// 排版完成后，若有属于该文档的待跳转标题（见 [`App::open_markdown_file`]），滚动到该标题。
+    pub(crate) fn scroll_to_pending_anchor(&mut self) {
+        let md = &mut self.preview.markdown;
+        let Some((_, anchor)) = md.pending_anchor.take_if(|(id, _)| md.doc == Some(*id)) else {
+            return;
+        };
+        match self.preview.markdown.anchor_top(&anchor) {
+            Some(y) => self.scroll_markdown_to(y),
+            None => self.flash(t!("preview-markdown-heading-not-found")),
+        }
+    }
+
+    /// 退出实时语法展开或首次排版完成后，执行大纲/符号面板发起的 Markdown 标题平滑跳转。
+    pub(crate) fn scroll_to_pending_source_jump(&mut self) {
+        let Some((id, byte, line)) = self
+            .preview
+            .markdown
+            .pending_source_jump
+            .take_if(|(id, _, _)| self.preview.markdown.doc == Some(*id))
+        else {
+            return;
+        };
+        let Some(doc) = self.editor.active().filter(|doc| doc.id == id) else {
+            return;
+        };
+        let line_count = doc.text().line_count();
+        if let Some(target) = self.markdown_heading_scroll_target(byte, line, line_count) {
+            self.glide_pane_to_with(
+                ScrollTarget::Markdown,
+                target,
+                crate::app::animation::OUTLINE_GLIDE,
+                1.0,
+            );
+        }
+    }
+
+    /// 在全文 Markdown 预览中跳转到大纲/符号位置：选中符号名称、收起实时源码语法展开，
+    /// 并平滑滚动到目标标题上方（保留顶部留白，文首一级标题保留完整上边距）。
+    pub(in crate::app) fn jump_to_markdown_heading(&mut self, line: usize, col: usize, len: usize) {
+        let Some(doc) = self.editor.active() else {
+            return;
+        };
+        let doc_id = doc.id;
+        let revision = doc.revision;
+        let line_count = doc.text().line_count();
+        let start = doc.text().line_col_to_pos(line, col);
+        let end = start + len;
+        let byte = doc
+            .text()
+            .rope()
+            .map(|r| r.char_to_byte(start.min(r.len_chars())));
+        let head_byte = doc
+            .text()
+            .rope()
+            .map(|r| r.char_to_byte(end.min(r.len_chars())));
+
+        self.track_navigation();
+        if let Some(doc) = self.editor.active_mut() {
+            doc.selection = momark_core::Selection::new(start, end);
+            doc.goal_cell = None;
+        }
+        let was_live_editing = self.live_editing();
+        self.preview.markdown.session.live.leave_mode();
+        let _ = self
+            .preview
+            .markdown
+            .session
+            .live
+            .advance_followed(head_byte.map(|b| (doc_id, b, revision)));
+        self.preview.markdown.pending_anchor = None;
+
+        let layout_ready = !was_live_editing
+            && self.preview.markdown.doc == Some(doc_id)
+            && self.preview.markdown.pending.is_none()
+            && self
+                .preview
+                .markdown
+                .session
+                .layout
+                .as_ref()
+                .is_some_and(|l| !l.pending());
+        if layout_ready
+            && let Some(target) = self.markdown_heading_scroll_target(byte, line, line_count)
+        {
+            self.preview.markdown.pending_source_jump = None;
+            self.glide_pane_to_with(
+                ScrollTarget::Markdown,
+                target,
+                crate::app::animation::OUTLINE_GLIDE,
+                1.0,
+            );
+        } else {
+            self.settle_glide_of(ScrollTarget::Markdown);
+            self.preview.markdown.pending_source_jump = Some((doc_id, byte, line));
+        }
+
+        self.reset_blink();
+        self.request_redraw();
+    }
+
+    /// 可横向滚动的表格 `key`（见 [`TableBar::key`]）当前的横向滚动位置（逻辑像素）。
+    pub(crate) fn markdown_table_scroll(&self, key: (usize, usize)) -> f32 {
+        (self.preview.markdown.session.layout.as_ref())
+            .map_or(0.0, |laid| laid.hscroll_of(key.0, key.1))
+    }
+
+    /// 拖动表格的水平滚动条：按鼠标横坐标 `x` 和按下时在滑块上的位置 `grab` 设置滚动位置。
+    pub(in crate::app) fn drag_markdown_table_scrollbar(&mut self, x: f32, grab: f32) {
+        let Some(bar) = self.hits.markdown_table_bar else {
+            return;
+        };
+        let scroll = self.markdown_table_scroll(bar.key);
+        let Some(thumb) = crate::layout::hscrollbar_thumb(bar.track, scroll, bar.content) else {
+            return;
+        };
+        let max = bar.content - bar.track.w;
+        let to = crate::layout::scroll_for_thumb(bar.track.x, bar.track.w, thumb.w, x, grab, max);
+        if let Some(laid) = self.preview.markdown.session.layout.as_mut() {
+            laid.set_hscroll(bar.key, to.clamp(0.0, max));
+        }
+        self.preview.markdown.last_table = Some(bar.key);
+        self.request_redraw();
+    }
+
+    pub(crate) fn scroll_markdown(&mut self, dy: f32) {
+        let y = self.preview.markdown.scroll() - dy;
+        self.scroll_markdown_to(y);
+    }
+
+    /// 跳转到预览中的锚点 `anchor`（标题、脚注、脚注引用）；找不到时提示。
+    ///
+    /// 标题滚动到预览顶部。脚注和脚注引用滚动到预览上部三分之一处，上方保留一段上下文，并像
+    /// 点击标题列表一样铺一层逐渐淡出的底色，标示跳转的目标：脚注集中在文末，滚动到底之后
+    /// 仅凭位置看不出是哪一条。
+    pub(in crate::app) fn jump_to_anchor(&mut self, anchor: &str) {
+        let Some((top, height)) = self.preview.markdown.anchor_box(anchor) else {
+            self.flash(t!("preview-markdown-heading-not-found"));
+            return;
+        };
+        let lower = anchor.to_lowercase();
+        if !(lower.starts_with("fn-") || lower.starts_with("fnref-")) {
+            // 书中不用过渡：过渡中的滚动会被当成用户滚动，不再对齐。
+            if self.hold_book_at(top) {
+                self.settle_glide_of(ScrollTarget::Markdown);
+                self.scroll_markdown_to(top);
+                return;
+            }
+            self.glide_pane_to_with(
+                ScrollTarget::Markdown,
+                top,
+                crate::app::animation::OUTLINE_GLIDE,
+                1.0,
+            );
+            return;
+        }
+        self.glide_pane_to(
+            ScrollTarget::Markdown,
+            top - self.preview.markdown.area.h / 3.0,
+        );
+        let clock = self.clock(crate::app::animation::TOC_FLASH);
+        self.preview.markdown.anchor_flash = clock.map(|clock| ((top, height), clock));
+    }
+
+    /// 返回当前帧裁剪到内容高度范围内的 Markdown 预览滚动偏移，必要时同步回写已越界的滚动位置。
+    pub(crate) fn clamp_markdown_scroll(&mut self, pending: bool) -> f32 {
+        let max = self.preview.markdown.max_scroll();
+        let raw = self.preview.markdown.scroll();
+        let clamped = raw.min(max);
+        if !pending && raw > max && !self.is_pane_gliding(ScrollTarget::Markdown) {
+            self.preview.markdown.set_scroll(clamped);
+        }
+        clamped
+    }
+
+    /// 将预览滚动到 `y`；分栏时左侧的文字随之滚动到对应位置。
+    pub(crate) fn scroll_markdown_to(&mut self, y: f32) {
+        self.preview.markdown.scroll_to(y);
+        self.request_redraw();
+        if self.markdown_shown_area() != Some(self.layout.split) {
+            return;
+        }
+        let max = self.max_scroll_line();
+        let y = self.preview.markdown.scroll();
+        let (Some(laid), Some(doc)) = (
+            self.preview.markdown.session.layout.as_ref(),
+            self.editor.active_mut(),
+        ) else {
+            return;
+        };
+        let line = laid.line_of_y(y, doc.text().line_count());
+        set_scroll_line(doc, text_row(doc, line).clamp(0.0, max.max(0.0)));
+        self.preview.markdown.synced = Some((doc.id, doc.scroll_line, laid.height()));
+    }
+
+    /// 滚动文字，使原文第 `line` 行（小数）位于顶部。
+    pub(in crate::app) fn scroll_text_to(&mut self, line: f32) {
+        let max = self.max_scroll_line();
+        if let Some(doc) = self.editor.active_mut() {
+            set_scroll_line(doc, text_row(doc, line).clamp(0.0, max.max(0.0)));
+        }
+    }
+
+    /// 将预览滚动到文字顶端那一行对应的位置；仅在刚切换为只显示预览后执行一次。
+    ///
+    /// 位置的计算使用分栏同步滚动的映射。
+    ///
+    /// 排版完成之后、绘制之前调用。
+    pub(crate) fn align_markdown_once(&mut self) {
+        let (Some(laid), Some(doc)) = (
+            self.preview.markdown.session.layout.as_ref(),
+            self.editor.active(),
+        ) else {
+            return;
+        };
+        if self.preview.markdown.align != Some(doc.id) {
+            return;
+        }
+        self.preview.markdown.align = None;
+        let y = laid.y_of_line(text_line(doc), doc.text().line_count());
+        self.preview.markdown.scroll_to(y);
+    }
+
+    /// 分栏时左侧文字滚动或预览重排后，将右侧滚动到对应位置。
+    ///
+    /// 绘制预览之前调用。
+    pub(crate) fn sync_markdown_scroll(&mut self) {
+        let (Some(laid), Some(doc)) = (
+            self.preview.markdown.session.layout.as_ref(),
+            self.editor.active(),
+        ) else {
+            return;
+        };
+        let now = (doc.id, doc.scroll_line, laid.height());
+        if self.preview.markdown.synced == Some(now) {
+            return;
+        }
+        let y = laid.y_of_line(text_line(doc), doc.text().line_count());
+        self.preview.markdown.scroll_to(y);
+        self.preview.markdown.synced = Some(now);
+    }
+
+    /// 横向滚动窗口坐标 `(x, y)` 处的可横向滚动表格，返回是否消费了该滚轮事件。
+    pub(in crate::app) fn scroll_markdown_table(&mut self, x: f32, y: f32, dx: f32) -> bool {
+        if self.preview.markdown.scroll_table(x, y, dx) {
+            self.request_redraw();
+            return true;
+        }
+        false
+    }
+
+    /// 在切换显示方式之前调用：返回只看预览时预览顶部对应的原文行号（小数）。
+    ///
+    /// 切换为源代码或分栏后，文字滚动到该行（[`App::scroll_text_to`]）；不是只看预览或尚未
+    /// 排版时为 `None`。切换为只看预览时，记录在排版完成后对齐一次（见
+    /// [`App::align_markdown_once`]）；光标所在的块在预览上开始编辑后才显示原文。
+    pub(in crate::app) fn leave_markdown_mode(&mut self, mode: PreviewMode) -> Option<f32> {
+        let doc = self.editor.active()?;
+        let old = doc.preview_mode();
+        self.preview.markdown.session.live.leave_doc_mode(doc.id);
+        if old == mode || doc.preview_kind() != Some(PreviewKind::Markdown) {
+            return None;
+        }
+        if mode == PreviewMode::Preview {
+            self.preview.markdown.align = Some(doc.id);
+            return None;
+        }
+        let laid = self.preview.markdown.session.layout.as_ref()?;
+        (old == PreviewMode::Preview && self.preview.markdown.doc == Some(doc.id))
+            .then(|| laid.line_of_y(self.preview.markdown.scroll(), doc.text().line_count()))
+    }
+}
+
+/// 返回文字滚动位置的第一个显示行 `doc.scroll_line` 对应的原文行号（小数：自动换行折成
+/// 多段的行按段数等分）。
+fn text_line(doc: &momark_editor::Document) -> f32 {
+    let row = doc.scroll_line.max(0.0);
+    let (line, part) = doc.line_and_part(row as usize);
+    let rows = doc.rows_of(line).max(1) as f64;
+    line as f32 + ((part as f64 + row.fract()) / rows) as f32
+}
+
+/// [`text_line`] 的逆运算：返回原文第 `line` 行（小数）对应的显示行。
+fn text_row(doc: &momark_editor::Document, line: f32) -> f64 {
+    let last = doc.text().line_count().saturating_sub(1);
+    let whole = (line.max(0.0) as usize).min(last);
+    let rows = doc.rows_of(whole).max(1) as f64;
+    doc.row_of(whole) as f64 + f64::from((line - whole as f32).clamp(0.0, 1.0)) * rows
+}

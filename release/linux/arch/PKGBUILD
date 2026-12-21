@@ -1,0 +1,23 @@
+pkgname=momark
+pkgver=${MOMARK_ARCH_VERSION:?MOMARK_ARCH_VERSION is required}
+pkgrel=1
+pkgdesc='A local-first Markdown writing app'
+arch=('x86_64')
+url='https://github.com/lixiaoshuang79/momark-rs'
+license=('AGPL-3.0-only')
+depends=('glibc>=2.39' 'libgcc' 'fontconfig' 'ttf-dejavu' 'libxkbcommon'
+         'libxkbcommon-x11' 'libx11' 'libxcb' 'libxcursor' 'libxi' 'libxrandr' 'wayland')
+options=('!strip' '!debug')
+
+package() {
+  install -Dm755 "$startdir/momark" "$pkgdir/usr/bin/momark"
+  install -Dm644 "$startdir/momark.desktop" "$pkgdir/usr/share/applications/momark.desktop"
+  # Opens momark:// links; hidden from application menus.
+  install -Dm644 "$startdir/momark-url-handler.desktop" "$pkgdir/usr/share/applications/momark-url-handler.desktop"
+  install -Dm644 "$startdir/momark.png" "$pkgdir/usr/share/icons/hicolor/256x256/apps/momark.png"
+  # Context menus of the Dolphin and Nemo file managers.
+  install -Dm644 "$startdir/momark-open-file.desktop" "$startdir/momark-open-folder.desktop" \
+    -t "$pkgdir/usr/share/kio/servicemenus"
+  install -Dm644 "$startdir"/momark-open-*.nemo_action -t "$pkgdir/usr/share/nemo/actions"
+  install -Dm644 "$startdir/LICENSE" "$startdir/LICENSE-APACHE" "$startdir/NOTICE.md" -t "$pkgdir/usr/share/licenses/momark"
+}

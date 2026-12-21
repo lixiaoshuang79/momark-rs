@@ -1,0 +1,12 @@
+{
+  "startup_ms.medium": 600,
+  "startup_ms.large": 900,
+  "preview_scroll_p95_ms.medium": 8,
+  "preview_scroll_p95_ms.large": 12,
+  "live_typing_p95_ms.medium": 8,
+  "live_typing_p95_ms.large": 16,
+  "idle_rss_mb.medium": 250,
+  "idle_rss_mb.large": 400,
+  "binary_mb": 16,
+  "app_mb": 20
+}

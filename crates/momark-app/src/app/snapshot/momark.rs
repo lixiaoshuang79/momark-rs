@@ -1,0 +1,713 @@
+//! 墨记插件的端到端测试：标注（选中 → 标注 → 保存 → 高亮 → 复制 → 删除）、右栏开合与地址栏。
+
+use super::*;
+use crate::app::right_panel::{PanelHit, PanelTab};
+use momark_editor::PreviewMode;
+
+const DOC: &str =
+    "# 第一章 概述\n\n用户可以在任意页面切换角色，系统根据当前角色实时刷新权限。\n\n第二段内容。\n";
+
+#[test]
+fn annotate_a_selection_save_highlight_copy_and_delete() {
+    let dir = search_folder("momark-annotate");
+    let note = dir.join("prd.md");
+    std::fs::write(&note, DOC).unwrap();
+    let store = dir.join("annotations-store");
+    let mut app = app_with(&note, false);
+    app.annotations.use_store_dir(&store);
+    assert!(app.annotations_on());
+
+    // 选中「用户可以在任意页面切换角色」：工具栏里有「标注」。
+    let text = app
+        .editor
+        .active()
+        .unwrap()
+        .text()
+        .rope()
+        .unwrap()
+        .to_string();
+    let byte = text.find("用户可以").unwrap();
+    let from = text[..byte].chars().count();
+    let to = from + "用户可以在任意页面切换角色".chars().count();
+    app.editor.active_mut().unwrap().selection = momark_core::Selection::new(from, to);
+    assert!(
+        app.toolbar_tools()
+            .contains(&crate::app::preview::markdown::toolbar::Tool::Annotate)
+    );
+
+    // 点「标注」：右栏打开到标注档，焦点在输入框。
+    app.run_selection_tool(crate::app::preview::markdown::toolbar::Tool::Annotate);
+    assert!(app.right_panel.open);
+    assert_eq!(app.right_panel.tab, PanelTab::Annotations);
+    assert_eq!(app.focus, Focus::AnnotationNote);
+    assert_eq!(
+        app.annotations.composer.as_ref().unwrap().quote,
+        "用户可以在任意页面切换角色"
+    );
+
+    // 输入要求、回车保存：落盘一份 1.x 格式的 JSON。
+    app.edit_field(|f| f.insert("改成「随时」"));
+    app.commit_annotation();
+    assert_eq!(app.focus, Focus::Editor);
+    let list = app.annotations.current();
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].note, "改成「随时」");
+    assert_eq!(list[0].anchor.quote, "用户可以在任意页面切换角色");
+    let files: Vec<_> = std::fs::read_dir(&store).unwrap().flatten().collect();
+    assert_eq!(files.len(), 1);
+    let json = std::fs::read_to_string(files[0].path()).unwrap();
+    assert!(
+        json.contains("\"version\": 3") || json.contains("\"version\":3"),
+        "{json}"
+    );
+    assert!(json.contains("用户可以在任意页面切换角色"));
+
+    // 正文高亮：批注装饰层覆盖引文的字节区间。
+    let rev = app.editor.active().unwrap().revision;
+    let built = app.annotation_decorations(rev).unwrap();
+    assert_eq!(built.len(), 1);
+    assert_eq!(built[0].range.start.0, byte);
+    assert_eq!(
+        built[0].range.end.0,
+        byte + "用户可以在任意页面切换角色".len()
+    );
+
+    // 换个文档再回来：从磁盘重新载入。
+    app.annotations.path = None;
+    app.annotations.engine = None;
+    assert!(app.sync_annotations());
+    assert_eq!(app.annotations.current().len(), 1);
+
+    // 复制未复制的标注：按 1.x 模板；复制后标为第 1 轮并移入历史。
+    assert_eq!(app.annotation_counts(), (1, 0, 0));
+    app.click_right_panel(PanelHit::AnnCopy);
+    let copied = app.clipboard_text().unwrap_or_default();
+    assert!(copied.starts_with("【文档标注】\n文件："), "{copied}");
+    assert!(copied.contains("[1] 第一章 概述 ｜ L3"), "{copied}");
+    assert!(copied.contains("修改要求：改成「随时」"));
+    assert!(app.annotations.current().is_empty());
+    let history = app.annotation_history();
+    assert_eq!(history.len(), 1);
+    assert_eq!(history[0].round, 1);
+    assert_eq!(history[0].items[0].annotation.sent_index, Some(1));
+    assert!(history[0].items[0].annotation.copied);
+
+    // 历史：画一帧拿到条目，「恢复」回到当前列表（仍为已复制），再归档、删除。
+    app.click_right_panel(PanelHit::AnnView(crate::app::annotations::AnnView::History));
+    paint(&mut app);
+    app.click_right_panel(PanelHit::AnnHistoryRestore(0));
+    assert_eq!(app.annotation_counts(), (0, 1, 0));
+    app.click_right_panel(PanelHit::AnnView(crate::app::annotations::AnnView::Current));
+    paint(&mut app);
+    app.click_right_panel(PanelHit::AnnTool(
+        0,
+        crate::app::right_panel::AnnTool::Recopy,
+    ));
+    assert_eq!(app.annotation_counts(), (1, 0, 0));
+    app.click_right_panel(PanelHit::AnnTool(
+        0,
+        crate::app::right_panel::AnnTool::Archive,
+    ));
+    assert!(app.annotations.current().is_empty());
+    app.confirmed_clear_annotation_history();
+    assert!(app.annotation_history().is_empty());
+
+    // 全局备注：底条「＋ 全局备注」→ 输入 → 回车。
+    app.click_right_panel(PanelHit::AnnGlobalOpen);
+    assert_eq!(app.focus, Focus::AnnotationGlobal);
+    app.edit_field(|f| f.insert("整体再精简一些"));
+    app.save_global_note();
+    let list = app.annotations.current();
+    assert_eq!(list.len(), 1);
+    assert!(list[0].is_global());
+    paint(&mut app);
+
+    // 就地编辑备注。
+    app.click_right_panel(PanelHit::AnnTool(0, crate::app::right_panel::AnnTool::Edit));
+    assert_eq!(app.focus, Focus::AnnotationEdit);
+    app.edit_field(|f| {
+        f.select_all();
+        f.insert("全文精简到一半")
+    });
+    app.commit_edit_annotation();
+    assert_eq!(app.annotations.current()[0].note, "全文精简到一半");
+
+    // 卡片上的删除。
+    paint(&mut app);
+    app.click_right_panel(PanelHit::AnnTool(
+        0,
+        crate::app::right_panel::AnnTool::Delete,
+    ));
+    assert!(app.annotations.current().is_empty());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn right_panel_toggles_and_the_address_bar_opens_pages() {
+    let dir = search_folder("momark-right-panel");
+    let note = dir.join("a.md");
+    std::fs::write(&note, "# 标题\n").unwrap();
+    let mut app = app_with(&note, false);
+    let editor_w = app.layout.editor.w;
+    app.run_action(crate::keymap::Action::ToggleRightPanel);
+    app.right_panel.motion = None;
+    app.relayout();
+    assert!(app.right_panel.open);
+    assert_eq!(app.right_panel.pages.len(), 1, "第一次打开网页档时新开一页");
+    assert!(app.layout.right_panel.w >= crate::app::right_panel::MIN_WIDTH);
+    assert!(app.layout.editor.w < editor_w, "正文让出右栏的宽度");
+    assert!(
+        app.layout.editor.w >= crate::app::right_panel::EDITOR_MIN
+            || app.layout.right_panel.w == crate::app::right_panel::MIN_WIDTH
+    );
+
+    app.click_right_panel(PanelHit::Address);
+    assert_eq!(app.focus, Focus::Address);
+    app.edit_field(|f| {
+        f.select_all();
+        f.insert("example.com")
+    });
+    app.commit_address();
+    let page = app.right_panel.page().unwrap();
+    assert_eq!(page.url, "https://example.com");
+    assert!(
+        matches!(page.pending, Some(crate::app::right_panel::WebCommand::Load(ref u)) if u == "https://example.com")
+    );
+
+    // 「⋯」菜单：放大、复制链接。
+    app.open_context_menu(
+        crate::app::input::context_menu::MenuTarget::WebPage,
+        (0.0, 0.0),
+    );
+    app.run_menu_command(crate::app::input::context_menu::MenuCommand::WebZoomIn);
+    assert!((app.right_panel.page().unwrap().zoom - 1.1).abs() < 1e-4);
+    app.open_context_menu(
+        crate::app::input::context_menu::MenuTarget::WebPage,
+        (0.0, 0.0),
+    );
+    app.run_menu_command(crate::app::input::context_menu::MenuCommand::WebCopyLink);
+    assert_eq!(app.clipboard_text().as_deref(), Some("https://example.com"));
+
+    app.click_right_panel(PanelHit::NewPage);
+    assert_eq!(app.right_panel.pages.len(), 2);
+    app.cancel_address_edit();
+    app.click_right_panel(PanelHit::PageClose(1));
+    assert_eq!(app.right_panel.pages.len(), 1);
+
+    app.run_action(crate::keymap::Action::ToggleRightPanel);
+    app.right_panel.motion = None;
+    app.relayout();
+    assert!(!app.right_panel.open);
+    assert_eq!(app.layout.editor.w, editor_w);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn annotating_a_deeply_nested_document_does_not_crash() {
+    // 与 Momark 的极深嵌套用例同量级：标注引擎的解析在大栈线程里运行。
+    let dir = search_folder("momark-annotate-deep");
+    let note = dir.join("deep.md");
+    let lists: String = (0..300)
+        .map(|i| format!("{}- x{i}\n", "  ".repeat(i)))
+        .collect();
+    let text = format!("{} deep\n\n{lists}\n尾段可以标注。\n", ">".repeat(20_000));
+    std::fs::write(&note, &text).unwrap();
+    let mut app = app_with(&note, false);
+    app.annotations.use_store_dir(&dir.join("store"));
+    let rope_text = app
+        .editor
+        .active()
+        .unwrap()
+        .text()
+        .rope()
+        .unwrap()
+        .to_string();
+    let byte = rope_text.find("尾段").unwrap();
+    let from = rope_text[..byte].chars().count();
+    app.editor.active_mut().unwrap().selection = momark_core::Selection::new(from, from + 2);
+    app.start_annotation();
+    app.edit_field(|f| f.insert("看看"));
+    app.commit_annotation();
+    assert_eq!(app.annotations.current().len(), 1);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 编译（或复用）插件模板的 wasm 产物。
+fn template_wasm() -> std::path::PathBuf {
+    let root =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/plugin-template");
+    let wasm = root.join("target/wasm32-unknown-unknown/release/momark_plugin_template.wasm");
+    if !wasm.is_file() {
+        let status = std::process::Command::new("cargo")
+            .args([
+                "build",
+                "--release",
+                "--target",
+                "wasm32-unknown-unknown",
+                "--manifest-path",
+            ])
+            .arg(root.join("Cargo.toml"))
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
+    wasm
+}
+
+#[test]
+fn wasm_plugin_commands_appear_in_the_palette_and_edit_the_document() {
+    let dir = search_folder("momark-wasm-command");
+    let note = dir.join("a.md");
+    std::fs::write(&note, "# 标题\n\n正文。\n").unwrap();
+    // 装一个第三方 wasm 插件（模板），授权。
+    let src = dir.join("plugin-src");
+    std::fs::create_dir_all(&src).unwrap();
+    let tpl =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/plugin-template");
+    std::fs::copy(
+        tpl.join("momark-plugin.toml"),
+        src.join("momark-plugin.toml"),
+    )
+    .unwrap();
+    std::fs::copy(template_wasm(), src.join("plugin.wasm")).unwrap();
+    let mut manager = momark_plugins::Manager::open(
+        dir.join("plugins"),
+        dir.join("data"),
+        &crate::app::plugins::BUILTINS,
+    );
+    let report = manager.install_dir(&src, false).unwrap();
+    manager.grant(&report.id).unwrap();
+
+    let mut app = app_with(&note, false);
+    app.plugins.infos = manager.list();
+    app.plugins.manager = Some(manager);
+    app.plugins.wasm = Some(momark_plugin_runtime::WasmRuntime::with_services(
+        std::sync::Arc::new(momark_plugin_runtime::LocalHostServices::new(
+            &dir.join("data"),
+        )),
+    ));
+
+    let commands = app.plugins.commands();
+    let front = commands
+        .iter()
+        .position(|c| c.command_id == "insert-frontmatter")
+        .expect("模板提供插入属性头的命令");
+
+    // 命令面板里搜得到。
+    app.open_palette();
+    app.edit_field(|f| f.insert("属性头"));
+    app.palette_refresh();
+    // 墨记主题的命令面板：插件命令排在五组命令与原生命令之后（见 `momark_palette::decode`）。
+    let base =
+        crate::app::momark_palette::entries().len() + crate::app::input::palette::palette().len();
+    assert!(
+        app.overlays.picker.hits.contains(&(base + front)),
+        "{:?}",
+        app.overlays.picker.hits
+    );
+
+    // 选中运行：文档开头插入属性头，可以撤销。
+    app.overlays.picker.selected = app
+        .overlays
+        .picker
+        .hits
+        .iter()
+        .position(|&h| h == base + front)
+        .unwrap();
+    app.palette_accept();
+    let text = app
+        .editor
+        .active()
+        .unwrap()
+        .text()
+        .rope()
+        .unwrap()
+        .to_string();
+    assert!(text.starts_with("---"), "{text}");
+    app.run_action(crate::keymap::Action::Undo);
+    let text = app
+        .editor
+        .active()
+        .unwrap()
+        .text()
+        .rope()
+        .unwrap()
+        .to_string();
+    assert_eq!(text, "# 标题\n\n正文。\n");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn wasm_fence_renderers_turn_claimed_code_blocks_into_images() {
+    let dir = search_folder("momark-wasm-fence");
+    let src = dir.join("plugin-src");
+    std::fs::create_dir_all(&src).unwrap();
+    let tpl =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/plugin-template");
+    std::fs::copy(
+        tpl.join("momark-plugin.toml"),
+        src.join("momark-plugin.toml"),
+    )
+    .unwrap();
+    std::fs::copy(template_wasm(), src.join("plugin.wasm")).unwrap();
+    let mut manager = momark_plugins::Manager::open(
+        dir.join("plugins"),
+        dir.join("data"),
+        &crate::app::plugins::BUILTINS,
+    );
+    let report = manager.install_dir(&src, false).unwrap();
+    manager.grant(&report.id).unwrap();
+
+    let note = dir.join("a.md");
+    std::fs::write(&note, "# 徽章\n\n```badge\n构建通过\n```\n").unwrap();
+    let mut app = app_with(&note, false);
+    app.plugins.infos = manager.list();
+    app.plugins.manager = Some(manager);
+    app.register_fence_renderers_in(dir.join("data"));
+    assert!(momark_preview::markdown::fence_plugins::claims("badge"));
+
+    // 渲染出 SVG 文件，并缓存（第二次直接取文件）。
+    let first = momark_preview::markdown::fence_plugins::render("badge", "构建通过\n", false)
+        .expect("插件渲染出 SVG");
+    let svg = std::fs::read_to_string(&first).unwrap();
+    assert!(svg.contains("<svg"), "{svg}");
+    let again =
+        momark_preview::markdown::fence_plugins::render("badge", "构建通过\n", false).unwrap();
+    assert_eq!(first, again);
+
+    // 关掉插件：语言不再被认领，代码块照常显示源码。
+    app.plugins.infos.iter_mut().for_each(|p| p.enabled = false);
+    app.register_fence_renderers_in(dir.join("data"));
+    assert!(!momark_preview::markdown::fence_plugins::claims("badge"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 右栏「文档」档（同 1.x）：最近打开的文件在编辑区右侧分屏打开，右栏收起；可合并分屏。
+#[test]
+fn doc_tab_opens_a_recent_file_in_a_right_split() {
+    let dir = sample_folder("right-panel-doc");
+    let mut app = app_with(&dir.join("short.rs"), false);
+    let other = dir.join("README.md");
+    std::fs::write(&other, "# 另一篇\n").unwrap();
+    app.state.recent_files = vec![other.clone()];
+    app.run_action(crate::keymap::Action::RightPanelDoc);
+    app.right_panel.motion = None;
+    app.relayout();
+    paint(&mut app);
+    assert!(app.right_panel.open);
+    assert_eq!(app.right_panel.tab, PanelTab::Doc);
+    assert!(
+        app.hits
+            .right_panel
+            .iter()
+            .any(|(_, h)| *h == PanelHit::DocRecent(0)),
+        "最近打开列表里有这个文件"
+    );
+    assert!(
+        app.hits
+            .right_panel
+            .iter()
+            .any(|(_, h)| *h == PanelHit::DocOpen)
+    );
+
+    app.click_right_panel(PanelHit::DocRecent(0));
+    assert!(app.editor.panes.is_split());
+    let opened = app.editor.active().unwrap().path.clone().unwrap();
+    assert!(opened.ends_with("right-panel-doc/README.md"), "{opened:?}");
+    assert!(!app.right_panel.open);
+
+    app.click_right_panel(PanelHit::DocUnsplit);
+    assert!(!app.editor.panes.is_split());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn momark_annotation_card_floats_under_the_selection_and_saves_a_phrase() {
+    let dir = search_folder("momark-annotate-card");
+    let note = dir.join("prd.md");
+    std::fs::write(&note, DOC).unwrap();
+    let store = dir.join("annotations-store");
+    let mut app = app_with(&note, false);
+    app.ui_tokens.is_momark = true;
+    app.annotations.use_store_dir(&store);
+    let text = app
+        .editor
+        .active()
+        .unwrap()
+        .text()
+        .rope()
+        .unwrap()
+        .to_string();
+    let byte = text.find("第二段").unwrap();
+    let from = text[..byte].chars().count();
+    app.editor.active_mut().unwrap().selection = momark_core::Selection::new(from, from + 3);
+    // 锚点现在直接查排版结果（见 `App::annotation_anchor_rect`），不再靠手动摆一个假的
+    // `ime.cursor`；选区工具栏（含「标注」按钮）只在预览模式下出现，真实点击「标注」前
+    // 文档必然已经在预览模式——先切过去、画一帧，让排版结果落到 `session.layout`。
+    app.set_preview_mode(PreviewMode::Preview);
+    paint(&mut app);
+    app.run_selection_tool(crate::app::preview::markdown::toolbar::Tool::Annotate);
+    assert!(!app.right_panel.open, "1.x 不打开右栏");
+    assert_eq!(app.focus, Focus::AnnotationNote);
+    let anchor = {
+        let rope = app.editor.active().unwrap().text().rope().unwrap();
+        app.annotation_anchor_rect(rope.char_to_byte(from + 3))
+            .expect("选区末尾应查得到排版位置")
+    };
+    paint(&mut app);
+    let (card, parts) = app.hits.annotation_card.clone().expect("画出卡片");
+    assert!(card.y > anchor.y, "卡片在选区下方");
+    let chip = parts
+        .iter()
+        .find(|(_, p)| *p == crate::app::AnnCardPart::Chip(0))
+        .map(|(r, _)| *r)
+        .unwrap();
+    super::click(&mut app, (chip.x + chip.w / 2.0, chip.y + chip.h / 2.0));
+    // 1.x：点胶囊先落印，100ms 后才真正保存（`tick_annotation_card`）。
+    std::thread::sleep(std::time::Duration::from_millis(120));
+    app.tick_annotation_card();
+    let list = app.annotations.current();
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].note, "看不懂，优化表达");
+    assert!(app.annotations.composer.is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 截图：常用语设置弹窗——非空列表、空列表两种状态，浅色/深色各一张，供人工核对视觉效果。
+#[test]
+#[ignore = "截图，手动运行"]
+fn snapshot_phrase_sheet() {
+    for dark in [false, true] {
+        let theme = if dark { "dark" } else { "light" };
+        let dir = search_folder(&format!("momark-phrase-sheet-{theme}"));
+        let note = dir.join("prd.md");
+        std::fs::write(&note, DOC).unwrap();
+        let store = dir.join("annotations-store");
+        let mut app = app_with(&note, dark);
+        app.ui_tokens.is_momark = true;
+        app.annotations.use_store_dir(&store);
+        let text = app
+            .editor
+            .active()
+            .unwrap()
+            .text()
+            .rope()
+            .unwrap()
+            .to_string();
+        let byte = text.find("第二段").unwrap();
+        let from = text[..byte].chars().count();
+        app.editor.active_mut().unwrap().selection = momark_core::Selection::new(from, from + 3);
+        app.set_preview_mode(PreviewMode::Preview);
+        paint(&mut app);
+        app.run_selection_tool(crate::app::preview::markdown::toolbar::Tool::Annotate);
+        app.open_phrase_sheet();
+        // 入场 200ms 淡入在测试机上常常一帧内就画完，立刻截图会拍到刚打开、尚未淡入的
+        // 透明瞬间（深色主题在本机复现过：弹窗完全拍不到）；把入场时刻往前拨过
+        // PHRASE_OPEN，截的是动画结束后的稳态，与其它截图测试回拨时间戳的惯例一致。
+        app.annotations.phrase_sheet.as_mut().unwrap().opened = std::time::Instant::now()
+            - crate::app::annotations::PHRASE_OPEN
+            - std::time::Duration::from_millis(50);
+        shoot(&mut app, &format!("phrase-sheet-filled-{theme}"));
+
+        // 清空列表，看空状态（大号「添加常用语」+「或恢复默认的四条」）。
+        app.set_quick_phrases(Vec::new());
+        shoot(&mut app, &format!("phrase-sheet-empty-{theme}"));
+
+        // 就地编辑第一条，确认多行输入框与字数提示。
+        app.set_quick_phrases(
+            crate::app::annotations::DEFAULT_QUICK_PHRASES
+                .iter()
+                .map(|s| (*s).to_owned())
+                .collect(),
+        );
+        app.start_phrase_edit(0);
+        shoot(&mut app, &format!("phrase-sheet-editing-{theme}"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// 「只看有变化」只隐藏「未改动」——删除、改写、待比对都要留着（1.x `visibleItems`）；
+/// 默认关闭。
+#[test]
+fn only_changed_toggle_hides_unchanged_history_items() {
+    use crate::app::annotations::HistoryStatus;
+
+    let dir = search_folder("momark-history-only-changed");
+    let note = dir.join("prd.md");
+    let text = "前文。\n\n第一句内容。\n\n第二句内容。\n\n后文。\n";
+    std::fs::write(&note, text).unwrap();
+    let store = dir.join("annotations-store");
+    let mut app = app_with(&note, false);
+    app.annotations.use_store_dir(&store);
+
+    let annotate = |app: &mut App, needle: &str, note_text: &str| {
+        let text = app
+            .editor
+            .active()
+            .unwrap()
+            .text()
+            .rope()
+            .unwrap()
+            .to_string();
+        let byte = text.find(needle).unwrap();
+        let from = text[..byte].chars().count();
+        let to = from + needle.chars().count();
+        app.editor.active_mut().unwrap().selection = momark_core::Selection::new(from, to);
+        app.run_selection_tool(crate::app::preview::markdown::toolbar::Tool::Annotate);
+        app.edit_field(|f| f.insert(note_text));
+        app.commit_annotation();
+    };
+    annotate(&mut app, "第一句内容", "改第一句");
+    annotate(&mut app, "第二句内容", "改第二句");
+
+    // 复制：两条一起进第 1 轮历史。
+    app.click_right_panel(PanelHit::AnnCopy);
+    assert_eq!(app.annotation_history().len(), 1);
+    assert_eq!(app.annotation_history()[0].items.len(), 2);
+
+    // 只改第一句，第二句原样：下一次对比一个「改」一个「未改」。
+    let text = app
+        .editor
+        .active()
+        .unwrap()
+        .text()
+        .rope()
+        .unwrap()
+        .to_string();
+    let byte = text.find("第一句内容").unwrap();
+    let from = text[..byte].chars().count();
+    let to = from + "第一句内容".chars().count();
+    app.editor.active_mut().unwrap().selection = momark_core::Selection::new(from, to);
+    app.run(momark_editor::Command::Insert("第一句改动后的内容".into()));
+
+    app.click_right_panel(PanelHit::AnnView(crate::app::annotations::AnnView::History));
+    paint(&mut app);
+    let history = app.annotation_history();
+    let statuses: Vec<HistoryStatus> = history[0].items.iter().map(|i| i.status).collect();
+    assert_eq!(
+        statuses.iter().filter(|s| **s == HistoryStatus::Changed).count(),
+        1,
+        "{statuses:?}"
+    );
+    assert_eq!(
+        statuses
+            .iter()
+            .filter(|s| **s == HistoryStatus::Unchanged)
+            .count(),
+        1,
+        "{statuses:?}"
+    );
+
+    // 默认关闭：两条都画出来（`ui.ids` 是本帧实际画出的条目）。
+    assert!(!app.annotations.ui.only_changed);
+    assert_eq!(app.annotations.ui.ids.len(), 2);
+
+    // 打开开关：只画出「改」的那条。
+    app.click_right_panel(PanelHit::AnnOnlyChanged);
+    assert!(app.annotations.ui.only_changed);
+    paint(&mut app);
+    assert_eq!(app.annotations.ui.ids.len(), 1);
+
+    // 关掉开关：恢复两条。
+    app.click_right_panel(PanelHit::AnnOnlyChanged);
+    paint(&mut app);
+    assert_eq!(app.annotations.ui.ids.len(), 2);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 「已复制文本」抽屉（1.x 归档菜单里的 `copiedText` 项）：没有复制过时打不开；复制后能从菜单
+/// 打开，点遮罩/`Esc`/关闭图标/底部「关闭」都收起，点内容区不收起；内容足够长时能滚动，且挡住
+/// 下层滚动。
+#[test]
+fn copied_text_drawer_opens_scrolls_and_closes() {
+    let dir = search_folder("momark-copied-drawer");
+    let note = dir.join("prd.md");
+    std::fs::write(&note, "正文\n").unwrap();
+    let mut app = app_with(&note, false);
+
+    // 没有复制过文本：菜单里本就没有这一项，直接拿着这个 hit 点也打不开（防御）。
+    assert!(app.annotations.copied_text.is_none());
+    app.click_right_panel(PanelHit::AnnCopiedTextOpen);
+    assert!(!app.copied_drawer_open());
+
+    // 模拟「复制全部」落下的全文：够长，折行后会超过视口，需要滚动。
+    let long = (0..80)
+        .map(|i| format!("第 {i} 行：这是一条用来撑满抽屉、测试折行与滚动的标注文本。"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    app.annotations.copied_text = Some(long);
+
+    app.click_right_panel(PanelHit::AnnMenu);
+    assert!(app.annotations.ui.menu_open);
+    app.click_right_panel(PanelHit::AnnCopiedTextOpen);
+    assert!(app.copied_drawer_open());
+    assert!(
+        !app.annotations.ui.menu_open,
+        "点「已复制文本」应顺带收起归档菜单"
+    );
+
+    paint(&mut app);
+    assert!(
+        app.annotations.copied_drawer_scroll_max > 0.0,
+        "80 行长文本折行后应超过视口，需要能滚动"
+    );
+
+    // 滚轮：鼠标在内容区内才滚；最大值由上一帧的折行高度回填，超界自动夹住。
+    // 滚轮位移向下滚动为负（与 `scroll_target_by` 的约定一致）。
+    let l = crate::app::annotations::copied_drawer_layout(app.layout.window);
+    let inside = (
+        l.content.x + l.content.w / 2.0,
+        l.content.y + l.content.h / 2.0,
+    );
+    assert!(app.scroll_copied_drawer(inside, -40.0));
+    assert_eq!(app.annotations.copied_drawer_scroll, 40.0);
+    assert!(app.scroll_copied_drawer(inside, -1_000_000.0));
+    assert_eq!(
+        app.annotations.copied_drawer_scroll,
+        app.annotations.copied_drawer_scroll_max
+    );
+    // 鼠标不在内容区（抽屉仍模态）：挡住下层滚动，但不滚自己。
+    let scroll_before = app.annotations.copied_drawer_scroll;
+    assert!(app.scroll_copied_drawer((0.0, 0.0), 40.0));
+    assert_eq!(app.annotations.copied_drawer_scroll, scroll_before);
+
+    // 点遮罩（卡片以外）收起。
+    app.copied_drawer_mouse_down(0.0, 0.0);
+    assert!(!app.copied_drawer_open());
+
+    // 重新打开，`Esc` 收起。
+    app.open_copied_drawer();
+    assert!(app.copied_drawer_open());
+    app.copied_drawer_key(&winit::keyboard::Key::Named(
+        winit::keyboard::NamedKey::Escape,
+    ));
+    assert!(!app.copied_drawer_open());
+
+    // 重新打开：点内容区不收起；点头部关闭图标收起。
+    app.open_copied_drawer();
+    paint(&mut app);
+    let l = crate::app::annotations::copied_drawer_layout(app.layout.window);
+    app.copied_drawer_mouse_down(l.content.x + 4.0, l.content.y + 4.0);
+    assert!(app.copied_drawer_open(), "点内容区不应收起");
+    app.copied_drawer_mouse_down(
+        l.close_icon.x + l.close_icon.w / 2.0,
+        l.close_icon.y + l.close_icon.h / 2.0,
+    );
+    assert!(!app.copied_drawer_open());
+
+    // 重新打开：点底部「关闭」按钮收起。
+    app.open_copied_drawer();
+    paint(&mut app);
+    let l = crate::app::annotations::copied_drawer_layout(app.layout.window);
+    app.copied_drawer_mouse_down(
+        l.footer_close.x + l.footer_close.w / 2.0,
+        l.footer_close.y + l.footer_close.h / 2.0,
+    );
+    assert!(!app.copied_drawer_open());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+

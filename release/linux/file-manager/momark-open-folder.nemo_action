@@ -1,0 +1,10 @@
+# Nemo action, installed to /usr/share/nemo/actions. Applies to selected folders.
+[Nemo Action]
+Name=Open in Momark
+Name[zh_CN]=在 Momark 中打开
+Comment=Open the selected folders in Momark
+Comment[zh_CN]=在 Momark 中打开所选文件夹
+Exec=momark %F
+Icon-Name=momark
+Selection=notnone
+Extensions=dir;

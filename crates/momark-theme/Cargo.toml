@@ -1,0 +1,20 @@
+[package]
+name = "momark-theme"
+description = "Momark 声明式主题的数据模型与校验"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+serde.workspace = true
+toml.workspace = true
+semver = { version = "1", default-features = false }
+
+[dev-dependencies]
+serde_json.workspace = true

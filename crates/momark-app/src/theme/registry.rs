@@ -1,0 +1,249 @@
+//! 主题列表与桌面主题目录监听。
+
+#![allow(
+    clippy::disallowed_methods,
+    reason = "themes live in the local application configuration directory"
+)]
+
+use std::sync::{Arc, LazyLock};
+
+use momark_theme::Theme;
+
+static BUILTINS: LazyLock<[[Arc<Theme>; 4]; 2]> = LazyLock::new(|| {
+    [&momark_theme::LIGHT_THEMES, &momark_theme::DARK_THEMES]
+        .map(|entries| std::array::from_fn(|i| Arc::new(Theme::builtin(&entries[i]))))
+});
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) type ThemeLoadErrors = Vec<(Option<String>, String)>;
+
+#[derive(Default)]
+pub(crate) struct ThemeRegistry {
+    // 菜单命令使用稳定索引。失效主题保留索引，已经打开的菜单不会误选另一主题。
+    custom: Vec<(String, Option<Arc<Theme>>)>,
+    /// 来自已启用 L0 扩展的主题包（放在用户主题之后）。
+    extension_themes: Vec<Arc<Theme>>,
+    #[cfg(not(target_arch = "wasm32"))]
+    _watcher: Option<notify::RecommendedWatcher>,
+}
+
+impl ThemeRegistry {
+    pub(crate) fn new(proxy: Option<&crate::momark::WindowProxy>) -> Self {
+        #[allow(unused_mut, reason = "native startup scans the user theme directory")]
+        let mut registry = Self::default();
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(proxy) = proxy {
+            registry._watcher = watch(proxy.clone());
+            for (_, error) in registry.reload() {
+                eprintln!("{error}");
+            }
+        }
+        #[cfg(target_arch = "wasm32")]
+        let _ = proxy;
+        registry
+    }
+
+    pub(crate) fn builtins(dark: bool) -> &'static [Arc<Theme>; 4] {
+        &BUILTINS[usize::from(dark)]
+    }
+
+    pub(crate) fn set_extension_themes(&mut self, themes: Vec<Arc<Theme>>) {
+        self.extension_themes = themes;
+    }
+
+    pub(crate) fn is_user_theme_index(&self, index: usize) -> bool {
+        index < self.custom.len()
+    }
+
+    pub(crate) fn custom_entries(&self, dark: bool) -> impl Iterator<Item = (usize, &Arc<Theme>)> {
+        let base = self.custom.len();
+        self.custom
+            .iter()
+            .enumerate()
+            .filter_map(move |(i, (_, theme))| {
+                theme
+                    .as_ref()
+                    .filter(|theme| theme.variant(dark).is_some())
+                    .map(|theme| (i, theme))
+            })
+            .chain(
+                self.extension_themes
+                    .iter()
+                    .enumerate()
+                    .filter(move |(_, theme)| theme.variant(dark).is_some())
+                    .map(move |(i, theme)| (base + i, theme)),
+            )
+    }
+
+    pub(crate) fn custom_by_index(&self, index: usize) -> Option<&Arc<Theme>> {
+        if let Some((_, theme)) = self.custom.get(index) {
+            return theme.as_ref();
+        }
+        self.extension_themes
+            .get(index.saturating_sub(self.custom.len()))
+    }
+
+    pub(crate) fn find_custom(&self, id: &str) -> Option<&Arc<Theme>> {
+        self.custom
+            .iter()
+            .find(|(key, _)| key == id)
+            .and_then(|(_, theme)| theme.as_ref())
+            .or_else(|| self.extension_themes.iter().find(|t| t.meta.id == id))
+    }
+
+    pub(crate) fn select(&self, id: Option<&str>, dark: bool) -> Arc<Theme> {
+        if let Some(id) = id
+            && let Some(theme) = self.find_custom(id)
+            && theme.variant(dark).is_some()
+        {
+            return Arc::clone(theme);
+        }
+        Arc::clone(&BUILTINS[usize::from(dark)][momark_theme::theme_index(dark, id)])
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn reload(&mut self) -> ThemeLoadErrors {
+        momark_config::files::themes_dir().map_or_else(Default::default, |dir| self.scan(&dir))
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn scan(&mut self, dir: &std::path::Path) -> ThemeLoadErrors {
+        use std::{collections::HashSet, fs};
+
+        let mut errors = Vec::new();
+        let mut present = HashSet::new();
+        let entries = match fs::read_dir(dir) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                for (_, theme) in &mut self.custom {
+                    *theme = None;
+                }
+                return errors;
+            }
+            Err(e) => return vec![(None, format!("{}: {e}", dir.display()))],
+        };
+        let mut paths = Vec::new();
+        for entry in entries {
+            match entry {
+                Ok(entry) => match entry.file_type() {
+                    Ok(kind) if kind.is_dir() || kind.is_symlink() => paths.push(entry.path()),
+                    Ok(_) => {}
+                    Err(error) => errors.push((None, error.to_string())),
+                },
+                Err(e) => errors.push((None, e.to_string())),
+            }
+        }
+        paths.sort();
+        for path in paths {
+            let Some(id) = path.file_name().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            if !momark_theme::valid_id(id) || !momark_theme::installable_id(id) {
+                continue;
+            }
+            present.insert(id.to_owned());
+            let (theme, diagnostics) = momark_theme::load_dir(&path);
+            let Some(theme) = theme else {
+                if let Some(error) = diagnostics.errors.first() {
+                    errors.push((Some(id.to_owned()), format!("{id}: {error}")));
+                }
+                continue;
+            };
+            let existing = self.custom.iter_mut().find(|(key, _)| key == id);
+            if let Some((_, existing)) = existing {
+                if existing.as_deref() != Some(&theme) {
+                    *existing = Some(Arc::new(theme));
+                }
+            } else {
+                self.custom.push((id.to_owned(), Some(Arc::new(theme))));
+            }
+        }
+        for (id, theme) in &mut self.custom {
+            if !present.contains(id) {
+                *theme = None;
+            }
+        }
+        errors
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn ensure_directory() -> std::io::Result<std::path::PathBuf> {
+    let root = momark_config::files::themes_dir()
+        .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::NotFound))?;
+    std::fs::create_dir_all(&root)?;
+    Ok(root)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn watch(proxy: crate::momark::WindowProxy) -> Option<notify::RecommendedWatcher> {
+    use notify::{Event, RecursiveMode, Watcher};
+    use std::{sync::mpsc, time::Duration};
+
+    let root = ensure_directory().ok()?;
+    let (send, receive) = mpsc::sync_channel(1);
+    let mut watcher = notify::recommended_watcher(move |event: notify::Result<Event>| {
+        if event.is_err() || event.is_ok_and(|event| !event.kind.is_access()) {
+            let _ = send.try_send(());
+        }
+    })
+    .ok()?;
+    watcher.watch(&root, RecursiveMode::Recursive).ok()?;
+    std::thread::Builder::new()
+        .name("momark-themes".to_owned())
+        .spawn(move || {
+            while receive.recv().is_ok() {
+                while receive.recv_timeout(Duration::from_millis(150)).is_ok() {}
+                if proxy
+                    .send_event(crate::app::UserEvent::ThemeFilesChanged)
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .ok()?;
+    Some(watcher)
+}
+
+#[cfg(test)]
+#[test]
+fn broken_update_preserves_existing_theme_and_restored_update_replaces_it() {
+    use std::fs;
+
+    let root = std::env::temp_dir().join(format!("momark-theme-registry-{}", std::process::id()));
+    let dir = root.join("momark.ash");
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("theme.toml");
+    let source = include_str!("../../../../examples/themes/momark.ash/theme.toml");
+    fs::write(&path, source).unwrap();
+    let mut registry = ThemeRegistry::default();
+
+    assert!(registry.scan(&root).is_empty());
+    let ash = registry.select(Some("momark.ash"), false);
+    assert!(Arc::ptr_eq(
+        &ash,
+        &registry.select(Some("momark.ash"), true)
+    ));
+
+    fs::write(&path, "color_scheme = oops").unwrap();
+    let errors = registry.scan(&root);
+    assert_eq!(errors[0].0.as_deref(), Some("momark.ash"));
+    assert!(Arc::ptr_eq(
+        &ash,
+        &registry.select(Some("momark.ash"), false)
+    ));
+
+    fs::write(&path, source.replace("1.65", "1.75")).unwrap();
+    assert!(registry.scan(&root).is_empty());
+    let changed = registry.select(Some("momark.ash"), false);
+    assert!(!Arc::ptr_eq(&ash, &changed));
+    assert_eq!(changed.light.as_ref().unwrap().style.line_height, 1.75);
+
+    fs::remove_dir_all(&root).unwrap();
+    assert!(registry.scan(&root).is_empty());
+    assert_eq!(
+        registry.select(Some("momark.ash"), false).meta.id,
+        "momark.light"
+    );
+}

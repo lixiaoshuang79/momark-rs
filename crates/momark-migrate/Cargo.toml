@@ -1,0 +1,19 @@
+[package]
+name = "momark-migrate"
+version = "0.1.0"
+description = "墨记 1.x（Electron / Muya）用户偏好向墨记原生版 momark-config 的只读迁移与计划生成。无 GUI 依赖。"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[dependencies]
+momark-config.workspace = true
+momark-i18n.workspace = true
+momark-annotations.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

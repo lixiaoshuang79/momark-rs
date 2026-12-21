@@ -1,0 +1,203 @@
+//! Markdown 中粘贴与复制适配器：智能改写、隐藏语法修复与复制载荷均由 `momark_richtext::clipboard` 计算。
+
+use momark_richtext::{CopyPayload, PasteSpot, clipboard};
+
+use super::*;
+
+/// 粘贴处上下文（转调 `momark_richtext::PasteSpot`）。
+pub(super) type Spot = PasteSpot;
+
+impl App {
+    /// 返回 Markdown 中粘贴 `content` 的替换计划；按普通方式粘贴时为 `None`。
+    pub(in crate::app) fn markdown_paste_plan(
+        &self,
+        content: &str,
+    ) -> Option<clipboard::PastePlan> {
+        let doc = self.editor.active()?;
+        let rope = doc.text().rope()?;
+        if self.markdown_shown_area().is_some()
+            && !doc.has_cursors()
+            && let Some(insert) = momark_richtext::plan_table_paste(
+                rope,
+                self.live_leaf().as_ref(),
+                doc.selection,
+                content,
+            )
+        {
+            return Some(clipboard::PastePlan {
+                replace_before: 0,
+                text: insert,
+            });
+        }
+        let spot = self.prose_spot()?;
+        if let Some(plan) = clipboard::plan_paste_list(doc.selection, &spot, content) {
+            return Some(plan);
+        }
+        clipboard::plan_paste_text(rope, doc.selection, &spot, content, self.markdown_live()).map(
+            |text| clipboard::PastePlan {
+                replace_before: 0,
+                text,
+            },
+        )
+    }
+
+    /// 原样 Markdown 粘贴文本 `content` 时，若目标在空白续行/列表记号上且内容是顶层列表，
+    /// 保持为一级列表而不缩进成二级。
+    pub(in crate::app) fn markdown_raw_list_paste_plan(
+        &self,
+        content: &str,
+    ) -> Option<clipboard::PastePlan> {
+        let doc = self.editor.active()?;
+        let spot = self.prose_spot()?;
+        clipboard::plan_paste_list(doc.selection, &spot, content)
+    }
+
+    /// 返回 Markdown 中粘贴 `content` 时改写成的文字；按普通方式粘贴时为 `None`。
+    #[cfg(test)]
+    pub(in crate::app) fn markdown_paste(&self, content: &str) -> Option<String> {
+        self.markdown_paste_plan(content).map(|plan| plan.text)
+    }
+
+    /// 选中文字后粘贴裸网址时将选中文字作为链接标签。
+    pub(in crate::app) fn markdown_url_paste(&self, content: &str) -> Option<String> {
+        let doc = self.editor.active()?;
+        let rope = doc.text().rope()?;
+        let rewritten = clipboard::plan_paste_url(rope, doc.selection, content)?;
+        self.prose_spot()?;
+        Some(rewritten)
+    }
+
+    /// 返回 Markdown 中粘贴剪贴板 HTML 的替换计划；HTML 没有结构时为 `None`。
+    pub(in crate::app) fn markdown_html_paste_plan(
+        &mut self,
+        has_plain: bool,
+    ) -> Option<clipboard::PastePlan> {
+        let spot = self.prose_spot()?;
+        let html = self.clipboard.html()?;
+        clipboard::plan_paste_html_action(&spot, &html, has_plain, self.markdown_live())
+    }
+
+    /// 编辑可见选区及其完整覆盖的隐藏 Markdown 语法。
+    pub(in crate::app) fn markdown_selection_replacement(
+        &self,
+        command: &momark_editor::Command,
+        tab_width: usize,
+    ) -> Option<momark_core::Transaction> {
+        use momark_editor::Command;
+        let replace = match command {
+            Command::Insert(text) | Command::Paste(text) => text,
+            Command::Backspace { .. } | Command::Delete { .. } => "",
+            _ => return None,
+        };
+        let range = self.markdown_operation_range()?;
+        let doc = self.editor.active()?;
+        let range = if matches!(command, Command::Insert(_) | Command::Paste(_))
+            && let Some(rope) = doc.text().rope()
+        {
+            clipboard::preserve_single_line_list_prefix(rope, doc.selection, range, replace)
+        } else {
+            range
+        };
+        if let Some(repair) = self.plan_markdown_selection_replace(doc, range.clone(), replace) {
+            return Some(repair);
+        }
+        (range != doc.selection.range())
+            .then(|| doc.transaction_with_range(command, tab_width, range))
+            .flatten()
+    }
+
+    /// 跨结构或跨行替换选区时配平两端强调标记，并重编后继同层有序列表编号。
+    fn plan_markdown_selection_replace(
+        &self,
+        doc: &momark_editor::Document,
+        range: std::ops::Range<usize>,
+        replace: &str,
+    ) -> Option<momark_core::Transaction> {
+        let rope = doc.text().rope()?;
+        let tx = clipboard::plan_selection_replace(rope, doc.selection, range, replace, |byte| {
+            self.live_prose_at(byte)
+        })?;
+        let change = tx.changes.first()?;
+        let end = change.start + change.removed.chars().count();
+        doc.fits_edit(change.start, end).then_some(tx)
+    }
+
+    /// 复制笔记中的单选区（不修改原文或光标）。
+    pub(in crate::app) fn copy_note_selection(&mut self, markdown: bool) -> bool {
+        let Some(doc) = self.editor.active() else {
+            return false;
+        };
+        let Some(rope) = doc.text().rope() else {
+            return false;
+        };
+        let sel = doc.selection;
+        if doc.preview_kind() != Some(PreviewKind::Markdown) || sel.is_empty() || doc.has_cursors()
+        {
+            return false;
+        }
+        let fresh = self.preview.markdown.doc == Some(doc.id)
+            && self.preview.markdown.checked == Some(doc.revision);
+        let operation = self.markdown_operation_range();
+        let Some(payload) = clipboard::plan_copy(
+            rope,
+            sel,
+            self.preview.markdown.session.parsed.as_deref(),
+            fresh,
+            operation,
+            markdown,
+            momark_editor::COPY_LIMIT,
+        ) else {
+            self.flash(momark_i18n::t!(
+                "editor-selection-too-large-to-copy",
+                size = momark_editor::COPY_LIMIT >> 20
+            ));
+            return true;
+        };
+        let (written, copy_keys) = match payload {
+            CopyPayload::Plain(text) => {
+                let keys = vec![text.clone()];
+                (self.clipboard.set_text(text, false), keys)
+            }
+            CopyPayload::Formatted { html, plain } => {
+                let keys = vec![plain.clone(), html.clone()];
+                let ok = self.clipboard.set_formatted(html, plain.clone())
+                    || self.clipboard.set_text(plain, false);
+                (ok, keys)
+            }
+        };
+        if written {
+            let refs: Vec<&str> = copy_keys.iter().map(String::as_str).collect();
+            self.sync_markdown_copy_source(&refs);
+            self.flash(momark_i18n::t!("editor-selection-copied"));
+        } else {
+            self.link.shared.copied_markdown_source.borrow_mut().take();
+            self.flash(momark_i18n::t!("editor-paste-clipboard-unavailable"));
+        }
+        true
+    }
+
+    /// 原样插入剪贴板中的纯文本，跳过富文本（同墨记 1.x：不对 Markdown 字符加转义）。
+    pub(in crate::app) fn paste_plain(&mut self) {
+        if let Some(text) = self.clipboard_text() {
+            self.run(momark_editor::Command::Paste(text));
+        }
+    }
+
+    /// 返回光标处的粘贴处；不是 Markdown 文档、有多个选区，或光标在代码块、公式、HTML 块、
+    /// 行内代码中时为 `None`。
+    pub(super) fn prose_spot(&self) -> Option<Spot> {
+        let doc = self.editor.active()?;
+        if doc.preview_kind() != Some(PreviewKind::Markdown) || !doc.extra_selections().is_empty() {
+            return None;
+        }
+        let rope = doc.text().rope()?;
+        let fresh = self.preview.markdown.doc == Some(doc.id)
+            && self.preview.markdown.checked == Some(doc.revision);
+        clipboard::prose_spot(
+            rope,
+            doc.selection,
+            self.preview.markdown.session.parsed.as_deref(),
+            fresh,
+        )
+    }
+}

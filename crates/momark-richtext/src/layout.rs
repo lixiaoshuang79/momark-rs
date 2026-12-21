@@ -1,0 +1,425 @@
+//! Markdown 预览的排版结果与位置查询。
+//!
+//! [`Laid`] 是整篇文档的排版结果，由 [`Laid::build`] 按顶层块生成并缓存：文字变化时只重排变化的
+//! 块，宽度、字号、配色或图片大小变化时整篇重排。位置查询在预览坐标与原文位置之间换算，
+//! 供点击、选择、滚动同步和可编辑的预览使用。本模块不依赖 `App`，绘制在
+//! `view::preview::markdown` 中。
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use momark_render::{Color, Rect};
+use momark_typeset::LaidBlock;
+
+use crate::decorations::DecorationId;
+use crate::mapping::LiveKey;
+
+mod access;
+mod blanks;
+mod build;
+mod incremental;
+mod motion;
+mod query;
+mod types;
+mod widgets;
+
+use blanks::BlankGaps;
+pub use motion::{Before, Fading, Leaving, Moves};
+pub use momark_typeset::{CALLOUT, DETAILS, Memo};
+pub use types::{
+    BASE_RATIO, CODE_LANG, COPY, EXPAND, Key, LAYOUT_BUDGET, Later, LayoutInput, MAX_WIDTH,
+    NEAR_BLOCKS, Near, PAD, PAD_NARROW, Point, SHED_BLOCKS, TABLE, TASK, WIDE_WIDTH, interpolate,
+    line_box,
+};
+use widgets::WidgetSlots;
+pub use widgets::{LaidWidget, WIDGET_GAP};
+
+/// 排版完成的文档。
+pub struct Laid {
+    /// 本次排版使用的外部条件键。
+    pub key: Key,
+    /// 排版依据的解析结果（`Arc` 的地址），换了说明文字改了。
+    pub source: usize,
+    /// 各顶层块：内容哈希和排版结果。
+    blocks: Vec<(u64, Arc<LaidBlock>)>,
+    /// 各顶层块的上边缘（相对内容顶部）。
+    tops: Vec<f32>,
+    /// 各顶层块的文字在整份文字（各块的 [`LaidBlock::text`] 连起来）里从第几个字符开始。
+    starts: Vec<usize>,
+    /// 整份文字的字符数。
+    chars: usize,
+    /// 各顶层块在原文里从第几行开始（见 `Markdown::lines`），分栏对齐滚动用。
+    lines: Vec<usize>,
+    /// 各顶层块在原文中的字节范围（见 `Markdown::ranges`），预览与原文互相定位用。
+    ranges: Vec<std::ops::Range<usize>>,
+    /// 块间与文末可编辑空行槽位集合。
+    blanks: BlankGaps,
+    /// 排版时光标所在的叶子块，见 [`LiveKey`]。
+    ///
+    /// 不能编辑时为 `None`；光标换了叶子块（表格里换了一格）、或者打了字，这一块要重排。
+    live: Option<LiveKey>,
+    /// 上一次找的光标位置和结果（见 [`Laid::point_of`]）：滚动时光标不动，不必每帧在大块里再找。
+    caret: std::cell::Cell<Option<CachedCaret>>,
+    /// 这一帧画在上一显示行末尾的光标位置（原文字节偏移）。
+    drawn_upstream: Option<usize>,
+    /// 内容总高度。
+    pub height: f32,
+    /// 上一次画的时候内容的左边缘（窗口坐标，逻辑像素），鼠标定位用。
+    left: f32,
+    /// 上一次画的时候内容四周的留白（逻辑像素），鼠标定位用。
+    pad: f32,
+    /// 超宽表格可横向滚动展开到的可视左右边界（内容坐标，相对于 `self.left`）。
+    bleed_left: f32,
+    bleed_right: f32,
+    /// 比正文宽的表格的横向滚动位置（逻辑像素）：键为（顶层块序号，块中表格的序号，见
+    /// [`LaidBlock::scrollers`]）。重排后按序号沿用。
+    hscroll: HashMap<(usize, usize), f32>,
+    /// 上一次横向滚动使其可见的光标位置（原文字节偏移），见 [`Laid::follow_caret`]。
+    followed: Option<usize>,
+    /// 各顶层块是否仍沿用旧条件下的排版结果（见 [`Later`]）；全部按当前条件排好时为空。
+    stale: Vec<bool>,
+    /// 排版时保留了排版结果的范围（见 [`Near`]）；文档不长、全部保留时为 `None`。
+    near: Option<Near>,
+    /// 本次排版在块间预留出的块级虚拟挂件槽位集合。
+    widgets: WidgetSlots,
+    /// 本次排版使用的自定义表格列宽版本号。
+    table_widths_rev: u64,
+}
+
+pub(super) fn block_table_hash(hash: u64, widths: Option<&[f32]>) -> u64 {
+    let Some(widths) = widths else {
+        return hash;
+    };
+    momark_typeset::memo_key(|h| {
+        std::hash::Hash::hash(&hash, h);
+        for &w in widths {
+            std::hash::Hash::hash(&w.to_bits(), h);
+        }
+    })
+}
+
+#[derive(Clone, Copy)]
+struct CachedCaret {
+    source: usize,
+    upstream: bool,
+    point: Option<Point>,
+}
+
+impl Laid {
+    /// 是否仍有沿用旧结果的块。
+    pub fn pending(&self) -> bool {
+        !self.stale.is_empty()
+    }
+
+    /// 检查 `range` 内是否仍有沿用旧结果的块。
+    pub fn has_stale_in(&self, range: std::ops::Range<usize>) -> bool {
+        range
+            .into_iter()
+            .any(|i| self.stale.get(i).copied().unwrap_or(false))
+    }
+
+    /// 沿用旧结果的块数量（用于检查分帧排版进度）。
+    pub fn stale_count(&self) -> usize {
+        self.stale.iter().filter(|s| **s).count()
+    }
+
+    /// 第 `index` 块是否仍沿用旧结果。
+    pub fn is_stale(&self, index: usize) -> bool {
+        self.stale.get(index).copied().unwrap_or(false)
+    }
+
+    /// 排版时保留了绘制项的范围。
+    pub fn near(&self) -> Option<&Near> {
+        self.near.as_ref()
+    }
+
+    /// 当前帧条件、源码、光标状态、块级挂件指纹与保留范围是否全部命中缓存。
+    #[allow(clippy::too_many_arguments)]
+    pub fn matches_frame(
+        &self,
+        key: Key,
+        source: usize,
+        live: Option<&LiveKey>,
+        widgets_hash: u64,
+        table_widths_rev: u64,
+        near: &Near,
+        view_h: f32,
+    ) -> bool {
+        self.key == key
+            && self.source == source
+            && self.live.as_ref() == live
+            && self.widgets.fingerprint() == widgets_hash
+            && self.table_widths_rev == table_widths_rev
+            && !self.pending()
+            && self
+                .near
+                .as_ref()
+                .is_none_or(|kept| kept.covers(near, view_h))
+    }
+
+    /// 是否只是续排上一帧未完的块或更新保留范围（条件、源码、光标、挂件、自定义列宽均未变）。
+    pub fn can_resume(
+        &self,
+        key: Key,
+        source: usize,
+        live: Option<&LiveKey>,
+        widgets_hash: u64,
+        table_widths_rev: u64,
+    ) -> bool {
+        self.key == key
+            && self.source == source
+            && self.live.as_ref() == live
+            && self.widgets.fingerprint() == widgets_hash
+            && self.table_widths_rev == table_widths_rev
+    }
+
+    /// 当前排版是否包含任意块级虚拟挂件槽位。
+    pub fn has_widgets(&self) -> bool {
+        self.widgets.has_any()
+    }
+
+    /// 本次排版预留出的块级虚拟挂件槽位数量。
+    pub fn widget_count(&self) -> usize {
+        self.widgets.len()
+    }
+
+    /// 按装饰标识查找对应的已排版块级虚拟挂件槽位。
+    pub fn widget_by_id(&self, id: DecorationId) -> Option<&LaidWidget> {
+        self.widgets.find_by_id(id)
+    }
+
+    /// 枚举与视口裁剪区 `clip` 相交的块级虚拟挂件槽位及其窗口坐标系矩形。
+    pub fn visible_widgets(
+        &self,
+        left: f32,
+        origin_y: f32,
+        clip: Rect,
+    ) -> impl Iterator<Item = (&LaidWidget, Rect)> {
+        self.widgets.visible(left, origin_y, clip)
+    }
+
+    /// 返回窗口坐标 `(x, y)` 命中的块级虚拟挂件槽位（若存在）。
+    pub fn widget_at(&self, area_y: f32, scroll: f32, x: f32, y: f32) -> Option<&LaidWidget> {
+        self.widgets
+            .hit(x - self.left, y - (area_y + self.pad - scroll))
+    }
+
+    /// 若第 `block` 块下方存在 `after` 块级虚拟挂件，返回首个挂件的上边缘（相对内容顶部）。
+    pub fn widget_top_after(&self, block: usize) -> Option<f32> {
+        self.widgets.top_after(block)
+    }
+
+    /// 写入本帧的排版位置与折行归属；留白或归属变化时清除缓存的光标坐标。
+    pub fn place(&mut self, left: f32, pad: f32, upstream: Option<usize>) {
+        if self.drawn_upstream != upstream || (self.pad - pad).abs() >= 0.01 {
+            self.caret.set(None);
+        }
+        self.left = left;
+        self.pad = pad;
+        self.drawn_upstream = upstream;
+    }
+
+    /// 设置本帧编辑区可视边界（内容坐标，相对于 `self.left`），供超宽表格全宽度横向滚动。
+    pub fn set_viewport(&mut self, left_edge: f32, right_edge: f32) {
+        self.bleed_left = left_edge.min(0.0);
+        self.bleed_right = right_edge.max(self.key.width);
+    }
+
+    /// 内容一栏的左右边界（窗口横坐标，逻辑像素）。
+    pub fn column_bounds(&self) -> (f32, f32) {
+        (self.left, self.left + self.key.width)
+    }
+
+    /// 给定区域顶边 `area_y` 与滚动量 `scroll`，返回内容顶边在窗口中的纵坐标。
+    pub fn origin_y(&self, area_y: f32, scroll: f32) -> f32 {
+        area_y + self.pad - scroll
+    }
+
+    /// 把相对预览顶部的纵坐标 `y` 换算为相对首块顶边的内容坐标（减去上留白）。
+    pub fn content_y(&self, y: f32) -> f32 {
+        y - self.pad
+    }
+
+    /// 正文末尾（含上留白、不含下留白）相对预览顶部的纵坐标。
+    pub fn body_bottom(&self) -> f32 {
+        self.height + self.pad
+    }
+
+    /// 光标所在叶子块对应的文档版本号；不在实时编辑态时为 `None`。
+    pub fn live_revision(&self) -> Option<u64> {
+        self.live.as_ref().map(|k| k.2)
+    }
+
+    /// 光标所在叶子块上一次排版使用的输入法组合文字；不在实时编辑态时为 `None`。
+    pub fn live_preedit(&self) -> Option<&str> {
+        self.live.as_ref().map(|k| k.4.as_str())
+    }
+
+    /// 判断本次重排是否仅来自实时输入（文档版本号变化或输入法组合文字变化）。
+    pub fn is_typing_update(&self, current_rev: Option<u64>, live_key: Option<&LiveKey>) -> bool {
+        self.live_revision()
+            .is_some_and(|rev| Some(rev) != current_rev)
+            || self
+                .live_preedit()
+                .is_some_and(|prev| live_key.is_some_and(|k| prev != k.4.as_str()))
+    }
+
+    /// 当前排版是否包含实时编辑叶子块。
+    pub fn has_live(&self) -> bool {
+        self.live.is_some()
+    }
+
+    /// 按顺序枚举各顶层块的（序号，上边缘，排版结果）。
+    pub fn iter_blocks(&self) -> impl Iterator<Item = (usize, f32, &LaidBlock)> {
+        self.blocks
+            .iter()
+            .zip(&self.tops)
+            .enumerate()
+            .map(|(i, ((_, block), &top))| (i, top, block.as_ref()))
+    }
+
+    /// 返回第 `index` 个顶层块的排版结果。
+    pub fn block_at(&self, index: usize) -> Option<&LaidBlock> {
+        self.blocks.get(index).map(|(_, block)| block.as_ref())
+    }
+
+    /// 顶层块数量。
+    pub fn block_count(&self) -> usize {
+        self.blocks.len()
+    }
+
+    /// 复制顶层块列表供分帧排版沿用。
+    pub fn clone_blocks(&self) -> Vec<(u64, Arc<LaidBlock>)> {
+        self.blocks.clone()
+    }
+
+    /// 消费自身并取出顶层块列表。
+    pub fn into_blocks(self) -> Vec<(u64, Arc<LaidBlock>)> {
+        self.blocks
+    }
+
+    /// 若启用了远块卸载，清理排版缓存中不再使用的条目。
+    pub fn sweep_memo(&self, memo: &mut Memo) {
+        if self.near.is_some() {
+            memo.keep_only(self.blocks.iter().map(|(_, block)| &*block.memo));
+        }
+    }
+
+    /// 各顶层块的上边缘（相对内容顶部，逻辑像素）。
+    pub fn tops(&self) -> &[f32] {
+        &self.tops
+    }
+
+    /// 第 `index` 块的上边缘（相对内容顶部，逻辑像素）。
+    pub fn top(&self, index: usize) -> f32 {
+        self.tops[index]
+    }
+
+    /// 第 `index` 块的上边缘到下一块上边缘（末块到文末）的区间（逻辑像素）。
+    pub fn block_span_y(&self, index: usize) -> Option<(f32, f32)> {
+        let top = *self.tops.get(index)?;
+        let bottom = self.tops.get(index + 1).copied().unwrap_or(self.height);
+        Some((top, bottom))
+    }
+
+    /// 返回纵坐标 `y`（相对内容顶部）所在的顶层块序号。
+    pub fn block_at_y(&self, y: f32) -> Option<usize> {
+        self.tops.partition_point(|&top| top <= y).checked_sub(1)
+    }
+
+    /// 第 `index` 块的上沿到下一块上沿的距离（逻辑像素）。
+    pub fn room_below(&self, index: usize) -> f32 {
+        let top = self.tops[index];
+        self.tops
+            .get(index + 1)
+            .map_or(self.blocks[index].1.height, |next| next - top)
+    }
+
+    /// 返回视口顶边 `view_top` 下首个可能需要绘制的顶层块序号。
+    pub fn first_visible_block(&self, origin_y: f32, view_top: f32) -> usize {
+        self.tops
+            .partition_point(|&t| origin_y + t <= view_top)
+            .saturating_sub(1)
+    }
+
+    /// 字符选区 `a..b` 覆盖的顶层块范围（前后各多留一块）。
+    pub fn block_range_for_selection(&self, a: usize, b: usize) -> std::ops::Range<usize> {
+        let block = |at: usize| self.starts.partition_point(|&s| s <= at).saturating_sub(1);
+        block(a.min(b)).saturating_sub(1)..block(a.max(b)) + 2
+    }
+
+    /// 第 `index` 块的文字在整份文字里的起始字符偏移。
+    pub fn block_start(&self, index: usize) -> usize {
+        self.starts[index]
+    }
+
+    /// 第 `index` 块在原文中的字节范围。
+    pub fn block_range(&self, index: usize) -> Option<&std::ops::Range<usize>> {
+        self.ranges.get(index)
+    }
+
+    /// 返回第 `block` 块第 `item` 项图片的原文开头、所在块结尾，以及是否位于块开头。
+    pub fn image_source_at(&self, block: usize, item: usize) -> Option<(usize, usize, bool)> {
+        let at = self.blocks.get(block)?.1.image_source(item)? as usize;
+        let range = self.ranges.get(block)?;
+        Some((range.start + at, range.end, at == 0))
+    }
+
+    /// 是否有任意块已排入输入法组字文字。
+    pub fn has_preedit(&self) -> bool {
+        self.blocks.iter().any(|(_, b)| b.has_preedit())
+    }
+
+    /// 记录各块在滚动位置 `scroll` 下的当前绘制位置，供重排后计算过渡动画。
+    pub fn snapshot_before(
+        &self,
+        scroll: f32,
+        offset: impl Fn(usize) -> f32,
+        current_revision: Option<u64>,
+    ) -> Before {
+        Before::capture(
+            &self.blocks,
+            &self.tops,
+            scroll,
+            offset,
+            self.live.as_ref().map(|k| k.2).or(current_revision),
+        )
+    }
+
+    /// 计算从重排前 `before` 过渡到当前排版所需的各块偏移与淡入项。
+    pub fn motion_from(&self, before: &Before, scroll: f32, muted: Color, slide: bool) -> Moves {
+        before.motion_to(
+            &self.blocks,
+            &self.tops,
+            self.live.as_ref().map(|k| k.2),
+            scroll,
+            muted,
+            slide,
+        )
+    }
+
+    /// 返回内容坐标 `y` 所在的顶层块，以及 `y` 到该块上边缘的距离（逻辑像素）。
+    pub fn place_at(&self, y: f32) -> Option<(usize, f32)> {
+        let i = self.tops.partition_point(|&t| t <= y).checked_sub(1)?;
+        Some((i, y - self.tops[i]))
+    }
+
+    /// 返回与内容坐标 `from` 到 `to` 相交的顶层块。
+    pub fn blocks_in(&self, from: f32, to: f32) -> std::ops::Range<usize> {
+        let first = self.tops.partition_point(|&t| t <= from).saturating_sub(1);
+        first..self.tops.partition_point(|&t| t < to).max(first)
+    }
+
+    /// 返回已按当前条件排好的块。
+    pub fn fresh(&self) -> Vec<(u64, Arc<LaidBlock>)> {
+        let fresh = |i: &usize| !self.stale.get(*i).copied().unwrap_or(false);
+        let blocks = (0..self.blocks.len()).filter(fresh);
+        blocks.map(|i| self.blocks[i].clone()).collect()
+    }
+
+    /// 排版结果里是否有任意顶层块用到了 `paths` 中的图片。
+    pub fn uses_any_image(&self, paths: &[PathBuf]) -> bool {
+        !paths.is_empty() && self.blocks.iter().any(|(_, b)| b.uses_any(paths))
+    }
+}

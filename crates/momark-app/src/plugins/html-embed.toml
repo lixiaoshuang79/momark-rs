@@ -1,0 +1,17 @@
+schema_version = 1
+id = "momark.html-embed"
+name = "内嵌 HTML"
+version = "1.0.0"
+author = "墨记"
+description = "在文档里直接运行 HTML 图表与原型：每个 HTML 块放进隔离的系统网页视图，高度自适应；兼容墨记 1.x 的尺寸注释与轻重分级。"
+tags = ["html", "原型", "图表"]
+
+[[contributes.block_renderers]]
+id = "html"
+kind = "html"
+title = "HTML 块"
+runner = { kind = "builtin", program = "html-embed" }
+
+[permissions]
+webview = true
+document = "read"

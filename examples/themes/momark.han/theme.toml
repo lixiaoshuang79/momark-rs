@@ -1,0 +1,59 @@
+schema_version = 1
+id = "momark.han"
+name = "Han"
+version = "1.0.0"
+author = "Momark"
+description = "暖白纸面配松绿强调色，适合中文长文阅读。"
+color_scheme = "light"
+
+[palette]
+frame = "#efece3"
+card = "#f8f5ee"
+popup = "#fcfbf7"
+text = "#292622"
+text_muted = "#5e584f"
+accent = "#285e50"
+
+[chrome]
+sidebar_bg = "#f3efe6"
+
+[typography]
+body_font = ["PingFang SC", "Noto Sans CJK SC"]
+heading_font = ["PingFang SC", "Noto Sans CJK SC"]
+font_size = 16
+line_height = 1.75
+paragraph_gap = 1.15
+content_width = 700
+
+[elements.headings]
+weight = 600
+line_height = 1.35
+
+[elements.h1]
+scale = 1.85
+rule = "none"
+
+[elements.h2]
+scale = 1.45
+rule = "none"
+
+[elements.blockquote]
+style = "bar"
+bar_width = 2
+bar_color = "$accent"
+color = "$text_muted"
+indent = 24
+
+[elements.inline_code]
+radius = 4
+
+[elements.code_block]
+style = "flat"
+radius = 6
+
+[elements.table]
+style = "horizontal"
+header_bg = "#efece3"
+
+[elements.link]
+underline = "hover"

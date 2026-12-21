@@ -1,0 +1,535 @@
+//! 界面主题：深色、浅色两套配色，以及统一的字号、区域尺寸和圆角半径。
+//!
+//! 尺寸常量的单位均为逻辑像素。[`Palette`] 保存一套配色，[`ViewFonts`] 保存运行期的字号和行高；
+//! 文件类型图标的记号和颜色由 [`file_kind`] 按文件名给出。
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod install;
+mod kinds;
+pub(crate) mod registry;
+mod tokens;
+
+pub use kinds::*;
+pub use momark_theme::{DiffShade, readable};
+pub use tokens::*;
+
+use std::borrow::Cow;
+use std::time::Duration;
+
+use momark_config::BADGE_COLORS;
+use momark_core::text;
+use momark_render::Color;
+use momark_syntax::TokenKind;
+
+use crate::icons::FileGlyph;
+
+/// 应用配色，附带界面组件和语法标记的适配方法。
+#[derive(Clone, Copy)]
+pub struct Palette(pub momark_theme::Palette);
+
+impl std::ops::Deref for Palette {
+    type Target = momark_theme::Palette;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl Palette {
+    #[cfg(test)]
+    pub(crate) fn for_dark(dark: bool) -> &'static Self {
+        static DARK: Palette = Palette(*momark_theme::DARK_THEMES[0].palette);
+        static LIGHT: Palette = Palette(*momark_theme::LIGHT_THEMES[0].palette);
+        if dark { &DARK } else { &LIGHT }
+    }
+
+    /// 返回查找匹配高亮装饰的稳定配色指纹，供装饰层增量缓存判定主题是否变化。
+    pub fn search_decoration_fingerprint(&self) -> u64 {
+        use std::collections::hash_map::DefaultHasher;
+        use std::hash::{Hash, Hasher};
+        let mut h = DefaultHasher::new();
+        for c in [self.search_match, self.search_current] {
+            for ch in [c.r, c.g, c.b, c.a] {
+                ch.to_bits().hash(&mut h);
+            }
+        }
+        h.finish()
+    }
+
+    /// 根据是否为当前聚焦匹配项，返回查找高亮装饰应使用的背景色。
+    pub fn search_decoration_color(&self, is_current: bool) -> Color {
+        if is_current {
+            self.search_current
+        } else {
+            self.search_match
+        }
+    }
+
+    /// 导出供 `momark-cpui` 通用组件层使用的语义化主题设计变量。
+    pub(crate) fn cpui_theme(&self) -> momark_cpui::Theme {
+        UiTokens::for_palette(self).cpui_theme(self)
+    }
+
+    /// 返回用于声明式浮动卡片的阴影与 1 像素细边配置。
+    pub(crate) fn card_frame(&self) -> momark_cpui::CardFrame {
+        UiTokens::for_palette(self).card_frame_win()
+    }
+
+    /// 返回标签栏轨道的底色：与窗口底色 `frame_bg` 一致，使侧栏、顶栏与未选中标签融为同一底面；
+    /// 若主题本身 `frame_bg` 与 `editor_bg` 几乎同色，则相对 `editor_bg` 略微压暗以区分当前标签。
+    pub(crate) fn tab_strip_bg(&self) -> Color {
+        let diff = (self.frame_bg.r - self.editor_bg.r).abs()
+            + (self.frame_bg.g - self.editor_bg.g).abs()
+            + (self.frame_bg.b - self.editor_bg.b).abs();
+        if diff < 0.02 {
+            Color::hex(0x000000).mix(self.editor_bg, if self.dark { 0.16 } else { 0.055 })
+        } else {
+            self.frame_bg
+        }
+    }
+
+    /// 返回未选中标签悬停时的胶囊底色，叠在 `tab_strip_bg` 之上。
+    pub(crate) fn tab_strip_hover(&self) -> Color {
+        let ink = if self.dark {
+            Color::hex(0xFFFFFF)
+        } else {
+            Color::hex(0x000000)
+        };
+        ink.alpha(if self.dark { 0.075 } else { 0.06 })
+    }
+
+    /// 返回未选中标签之间的竖线分隔符颜色，叠在 `tab_strip_bg` 之上。
+    pub(crate) fn tab_strip_divider(&self) -> Color {
+        let ink = if self.dark {
+            Color::hex(0xFFFFFF)
+        } else {
+            Color::hex(0x000000)
+        };
+        ink.alpha(0.14)
+    }
+
+    /// 侧栏列表在失焦或按钮处于激活态时的克制中性底色（基于透明墨色叠加，在 `frame_bg` 上不过分抢眼）。
+    pub(crate) fn sidebar_selected(&self) -> Color {
+        let ink = if self.dark {
+            Color::hex(0xFFFFFF)
+        } else {
+            Color::hex(0x000000)
+        };
+        ink.alpha(if self.dark { 0.10 } else { 0.075 })
+    }
+
+    /// 侧栏列表在拥有键盘焦点时的强调色浅底。
+    pub(crate) fn sidebar_selected_focused(&self) -> Color {
+        self.accent_fill.alpha(if self.dark { 0.28 } else { 0.14 })
+    }
+
+    /// 贴边纸面、活页标签、状态栏分隔线与空侧栏描边使用的极淡 `1 px` 轮廓色。
+    pub(crate) fn chrome_border(&self) -> Color {
+        let ink = if self.dark {
+            Color::hex(0xFFFFFF)
+        } else {
+            Color::hex(0x000000)
+        };
+        ink.alpha(if self.dark { 0.10 } else { 0.095 })
+    }
+}
+
+/// 徽章文字最多占用的显示列数（显示列）。
+///
+/// 徽章宽 20 逻辑像素，默认字号下两个半角字符两侧各留约 3 逻辑像素；全角字符占两列，
+/// 因此只显示一个。
+const BADGE_CELLS: usize = 2;
+
+/// 项目徽章：项目名开头的字母或数字，以及最近列表为该目录选定的颜色。
+#[derive(Debug, Clone, PartialEq)]
+pub struct ProjectBadge {
+    /// 徽章上显示的字符（字母转为大写），不超过 [`BADGE_CELLS`] 个显示列；项目名中没有字母或
+    /// 数字时为「W」。
+    pub initials: String,
+    /// 徽章底色。
+    pub background: Color,
+    /// 徽章文字颜色。
+    pub text: Color,
+}
+
+impl Palette {
+    /// 返回名为 `name`、颜色序号为 `color`（`State::badge_color`）的项目徽章。
+    ///
+    /// 颜色序号对 `BADGE_COLORS` 取余后选色。徽章文字从项目名的字母和数字中依次选取，
+    /// 至下一个字符超出 [`BADGE_CELLS`] 为止：半角字符取两个，全角字符取一个。
+    pub fn project_badge(&self, name: &str, color: usize) -> ProjectBadge {
+        let mut cells = 0;
+        let initials: String = name
+            .chars()
+            .filter(|c| c.is_alphanumeric())
+            .flat_map(char::to_uppercase)
+            .take_while(|&c| {
+                cells += text::char_cells(c, 0, 1);
+                cells <= BADGE_CELLS
+            })
+            .collect();
+        let (background, text) = self.badges[color % BADGE_COLORS];
+
+        ProjectBadge {
+            initials: if initials.is_empty() {
+                "W".to_owned()
+            } else {
+                initials
+            },
+            background,
+            text,
+        }
+    }
+
+    /// 返回语法标记 `kind` 对应的颜色。
+    pub fn token(&self, kind: TokenKind) -> Color {
+        match kind {
+            TokenKind::Text => self.syntax_text,
+            TokenKind::Keyword => self.syntax_keyword,
+            TokenKind::Builtin => self.syntax_builtin,
+            TokenKind::String => self.syntax_string,
+            TokenKind::Number => self.syntax_number,
+            TokenKind::Comment => self.syntax_comment,
+            TokenKind::Function => self.syntax_function,
+            TokenKind::Decorator => self.syntax_decorator,
+            TokenKind::Property => self.syntax_property,
+            // 以下类别还没有单独的主题色，借用词法上最接近的一类。
+            TokenKind::Variable => self.syntax_property,
+            TokenKind::Type => self.syntax_builtin,
+            TokenKind::Escape => self.syntax_number,
+            TokenKind::Tag => self.syntax_keyword,
+            TokenKind::Attribute => self.syntax_property,
+            TokenKind::Heading => self.syntax_decorator,
+            TokenKind::Emphasis => self.syntax_builtin,
+            TokenKind::Strong => self.syntax_keyword,
+            TokenKind::Link => self.syntax_function,
+            TokenKind::Inserted => self.syntax_string,
+            TokenKind::Deleted => self.error,
+            TokenKind::Warning => self.warning,
+        }
+    }
+
+    /// 返回文件类型图标：纸面上的记号表示大类，颜色表示语言；浅色配色使用较深的颜色。
+    pub fn file_icon(&self, name: &str) -> (FileGlyph, Color) {
+        let (glyph, [dark, light]) = file_kind(name);
+        (glyph, Color::hex(if self.dark { dark } else { light }))
+    }
+}
+
+// 字号与行高（逻辑像素，下同）。上方的常量是默认值；运行时以 `ViewFonts` 为准，
+// 字号可以在配置中修改。
+/// 界面字体的默认字号。
+pub const UI_FONT: f32 = 13.0;
+/// 墨记 UI 字号阶梯（规范 1.6：`--f11`、`--f12`、`--f13`）。
+pub const UI_FONT_F11: f32 = 14.67;
+/// 墨记 UI 中号字（`--f12`：活动标签、菜单条目）。
+#[allow(dead_code)]
+pub const UI_FONT_F12: f32 = 16.0;
+/// 墨记 UI 大号字（`--f13`）。
+#[allow(dead_code)]
+pub const UI_FONT_F13: f32 = 17.33;
+/// 墨记顶部标题栏高度（逻辑像素，规范 2.2）。
+pub const MOMARK_TITLE_BAR: f32 = 40.0;
+/// 墨记 macOS 红绿灯首钮距窗口左缘距离（逻辑像素，对齐 `hiddenInset` 14px）。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub const MOMARK_TRAFFIC_LIGHT_LEFT: f32 = 14.0;
+/// 界面次要文字的默认字号。
+pub const UI_FONT_SMALL: f32 = 12.0;
+/// 项目名首字母徽章的默认字号。
+pub const INITIALS_FONT: f32 = 10.0;
+/// 编辑区代码的默认字号。
+///
+/// 比界面字号小 1 像素：代码的行距由 [`LINE_HEIGHT_RATIO`] 决定，字号放小后一屏多出几行，
+/// 代码也不显得拥挤。
+pub const CODE_FONT: f32 = 12.0;
+
+/// 行高与字号的比值：13 号字配 20 的行高。
+///
+/// 编辑区的行高按字号等比缩放，使字号变化后行距的比例不变；默认 12 号字的行高是 18。
+pub const LINE_HEIGHT_RATIO: f32 = 20.0 / 13.0;
+
+/// 运行期的字号和行高（逻辑像素）。
+///
+/// 界面上每处文字都用这里的值，不直接使用上方的默认常量。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ViewFonts {
+    /// 界面字体（文件树、标签、状态栏）。
+    pub ui: f32,
+    /// 界面的次要文字（路径、说明、快捷键提示）。
+    pub ui_small: f32,
+    /// 项目名首字母徽章。
+    pub initials: f32,
+    /// 编辑区代码。
+    pub code: f32,
+    /// 编辑区行高；行号与坐标的换算以该值为准。
+    pub line_height: f32,
+    /// 终端的字号。
+    pub terminal: f32,
+    /// 终端的行高，算法与编辑区行高相同。
+    pub terminal_line_height: f32,
+}
+
+impl ViewFonts {
+    /// 按编辑区字号 `code`、界面字号 `ui` 和终端字号 `terminal` 算出整套度量。
+    ///
+    /// 行高取整到整像素：否则基线会落在半像素位置，相邻两行字形的浓淡不一致。
+    ///
+    /// 次要文字和徽章与界面字号保持固定的差值（与默认值相同），下限分别为 8 像素和 7 像素。
+    /// 不按比例缩放：界面字号为 14 时按比例算出 12.92，字形落不到整像素上，笔画发虚，
+    /// 看起来和其他文字粗细不一。
+    pub fn new(code: f32, ui: f32, terminal: f32) -> ViewFonts {
+        let line_height = |size: f32| (size * LINE_HEIGHT_RATIO).round().max(8.0);
+        ViewFonts {
+            ui,
+            ui_small: (ui - (UI_FONT - UI_FONT_SMALL)).max(8.0),
+            initials: (ui - (UI_FONT - INITIALS_FONT)).max(7.0),
+            code,
+            line_height: line_height(code),
+            terminal,
+            terminal_line_height: line_height(terminal),
+        }
+    }
+
+    /// 按 `config` 中的字号算出整套度量，未设置的用默认字号。
+    ///
+    /// 终端字号与编辑区字号互不影响：终端未设置时用编辑区的默认字号 [`CODE_FONT`]，不随编辑区
+    /// 字号变化。
+    pub fn of(config: &momark_config::Config) -> ViewFonts {
+        let code = config.editor_size.unwrap_or(CODE_FONT);
+        ViewFonts::new(code, UI_FONT, config.terminal_size.unwrap_or(CODE_FONT))
+    }
+}
+
+impl Default for ViewFonts {
+    fn default() -> Self {
+        ViewFonts::new(CODE_FONT, UI_FONT, CODE_FONT)
+    }
+}
+
+// 区域尺寸（逻辑像素）：按三档字号下的界面比例调参得出。
+/// 顶栏高度：红绿灯、侧栏开关和标签都在这一行，位于两张卡片的顶部。
+pub const TOP_BAR: f32 = 40.0;
+/// 窗口边缘到侧栏、编辑区两张卡片的留白；卡片底边贴着状态栏，下方不留。
+pub const ISLAND_MARGIN: f32 = 6.0;
+/// 贴边模式下编辑区与终端面板之间的 `1 px` 分隔缝。
+pub const TERMINAL_GAP: f32 = 1.0;
+/// 顶栏下边缘的纵坐标：卡片上方的留白加顶栏高度。
+pub const TOP_BAR_END: f32 = ISLAND_MARGIN + TOP_BAR;
+/// 状态栏高度。
+pub const STATUS_HEIGHT: f32 = 26.0;
+/// 侧栏第二行（项目、分支和当前视图的工具）的高度。
+pub const SIDEBAR_HEADER: f32 = 32.0;
+/// 侧栏里上下相邻两块（第二行的按钮、输入框、「提交」按钮）之间看得见的间距，各个视图统一。
+pub const SIDEBAR_GAP: f32 = 8.0;
+/// 第二行下面第一块的纵向偏移（相对第二行下沿）：第二行里的按钮都是 `BUTTON_SMALL` 高、上下
+/// 居中，下面已经留了 4，再加 4 正好是 `SIDEBAR_GAP`。
+pub const SIDEBAR_FIRST: f32 = SIDEBAR_GAP - (SIDEBAR_HEADER - BUTTON_SMALL) / 2.0;
+/// 输入框、按钮到下方列表的间距：列表行自带上下留白（24 高的行里内容约 16），
+/// 因此只留一半，视觉上与 `SIDEBAR_GAP` 相等。
+///
+/// 文件树紧接在第二行下方，间距也是该值。
+pub const SIDEBAR_LIST_GAP: f32 = SIDEBAR_GAP / 2.0;
+/// 侧栏的默认宽度。
+pub const DEFAULT_PANEL_WIDTH: f32 = 300.0;
+/// 侧栏的最小宽度。
+///
+/// macOS 上要恰好放下顶部的红绿灯（右端 80）、侧栏开关和靠右的视图切换（文件、搜索、提交三段
+/// 的分段控件，由 `layout::view_tabs` 计算）：开关右端 118，隔 `SEGMENT_GAP` 6，底槽
+/// 3 × `SEGMENT_W` + 2 × `SEGMENT_SPACING` + 4 = 92，离侧栏右边 8，再加 `ISLAND_GAP` / 2，
+/// 合计 227；取 230 留出余量。
+pub const MIN_PANEL_WIDTH: f32 = 230.0;
+/// 窗口宽度窄于该阈值时自动收起侧栏，避免编辑区被挤压到不足 `320` 逻辑像素。
+pub const SIDEBAR_AUTO_HIDE_WIDTH: f32 = MIN_PANEL_WIDTH + 320.0;
+/// 专注模式中光标所在段落以外的内容的不透明度：文字仍能看清，又明显淡于正在写的段落。
+pub const FOCUS_DIM: f32 = 0.35;
+/// 文件树一行的高度。
+pub const TREE_ROW: f32 = 24.0;
+/// 文件树每一级缩进的宽度。
+pub const TREE_INDENT: f32 = 16.0;
+/// 标签的高度（编辑区和终端面板的标签同高），与侧栏「文件 / 搜索 / 提交」分段控件的底槽
+/// 同高（每段 22，上下各留 2）。
+pub const TAB_HEIGHT: f32 = 26.0;
+/// 标签之间的间距。
+pub const TAB_GAP: f32 = 4.0;
+/// 第一个文件标签离标签栏左边的距离（逻辑像素），与标签上下的留白相同。
+pub const TAB_INSET: f32 = (TOP_BAR - TAB_HEIGHT) / 2.0;
+/// 标签的最大宽度。
+///
+/// 标签宽度贴合文件名，文件名更长时截短；所有标签放不下时横向滚动。
+pub const TAB_WIDTH_MAX: f32 = 180.0;
+/// 标签的最小宽度：文件名很短时也不窄于该宽度，留出足够的点击范围。
+pub const TAB_WIDTH_MIN: f32 = 80.0;
+/// 查找条、跳转条（单行）的高度。
+pub const BAR_HEIGHT: f32 = 36.0;
+
+// 按钮尺寸：只有 `BUTTON`、`BUTTON_SMALL` 和 `TOGGLE_W`（宽度）三种，圆角均为 `RADIUS_ROW`。
+/// 顶栏上的按钮（侧栏开关、「文件 / 搜索」、新建标签）和设置卡片的关闭按钮。
+pub const BUTTON: f32 = 28.0;
+/// 工具栏、查找条、列表行上的图标按钮。
+pub const BUTTON_SMALL: f32 = 24.0;
+/// 查找选项开关（Aa、ab、.*）和「过滤」按钮的宽度；图标有两个字符宽，因此比 `BUTTON_SMALL` 宽，
+/// 高度与 `BUTTON_SMALL` 相同。
+pub const TOGGLE_W: f32 = 26.0;
+/// 并排的按钮之间的间距。
+pub const BUTTON_GAP: f32 = 2.0;
+
+// 圆角半径（逻辑像素）
+/// 列表行和按钮的圆角半径。
+pub const RADIUS_ROW: f32 = 6.0;
+/// 标签的圆角半径，与侧栏分段控件的底槽相同。
+pub const RADIUS_TAB: f32 = RADIUS_ROW + 2.0;
+/// 菜单、悬停提示、改动卡片这类贴着内容弹出的小浮层的圆角半径。
+pub const RADIUS_POPUP: f32 = RADIUS_ROW + 2.0;
+/// 查找条、跳转条、右上角的提醒这类浮动单行条的圆角半径。
+pub const RADIUS_BAR: f32 = 10.0;
+/// 设置等较大的浮动卡片的圆角半径（逻辑像素）。
+pub const RADIUS_CARD: f32 = 12.0;
+/// 侧栏、编辑区两张卡片的圆角半径。
+pub const RADIUS_ISLAND: f32 = 10.0;
+/// 文本选区的圆角半径。
+pub const RADIUS_SELECTION: f32 = 4.0;
+
+// 编辑区内部
+/// 行号栏左右两侧的留白（逻辑像素）。
+pub const GUTTER_PADDING: f32 = 18.0;
+/// 文本区左侧的留白（逻辑像素）。
+pub const TEXT_PAD: f32 = 8.0;
+/// 滚动条可点击、可拖动区域的宽度（逻辑像素），从区域的右边缘（水平滚动条为下边缘）向内计算。
+pub const SCROLLBAR_HIT: f32 = 12.0;
+/// 缩略图中一行的高度（逻辑像素）。
+pub const MINIMAP_ROW: f32 = 2.0;
+/// 滚动条滑块的活动范围在轨道两端各让出的距离（逻辑像素）：滑块贴着卡片的边，到头时不能
+/// 伸出卡片的圆角（圆角半径 10，离边 1 像素处要往里收约 6 像素）。
+pub const SCROLLBAR_END: f32 = 6.0;
+/// 滚动条滑块的粗细（逻辑像素）。
+pub const SCROLLBAR_THUMB: f32 = 6.0;
+/// 滑块离卡片边缘的距离（逻辑像素）：紧贴着卡片的右边（水平滚动条是下边），只留一线。
+pub const SCROLLBAR_INSET: f32 = 1.0;
+/// 鼠标悬停在按钮上多久后显示提示（毫秒）。
+///
+/// 与 macOS 的悬停提示一致：指针停留约 0.5 s 后出现，扫过按钮时不弹出。
+pub const TOOLTIP_DELAY: Duration = Duration::from_millis(500);
+/// 悬停提示的最大宽度（逻辑像素，含内边距）。
+///
+/// 较长的路径和说明在此宽度内折行，提示保持易读的行长，也不会横跨整个窗口；窗口更窄时以窗口
+/// 宽度为准。
+pub const TOOLTIP_MAX_WIDTH: f32 = 700.0;
+
+// 设置浮层（⌘,）的尺寸（逻辑像素），取自调参，按各页内容在默认字号下无滚动条放下校准。浮层
+// 分左右两栏：左侧是分类栏，
+// 右侧是一页，分几组，每行一项：名称在左，控件靠右。
+/// 设置卡片的宽度；换页时不变，窗口放不下时缩小，内容滚动。
+pub const SETTINGS_W: f32 = 720.0;
+/// 设置卡片的高度；换页时不变，窗口放不下时缩小，内容滚动。
+pub const SETTINGS_H: f32 = 520.0;
+/// 设置卡片与窗口四周至少保留的距离。
+pub const SETTINGS_MARGIN: f32 = 32.0;
+/// 左侧分类栏的宽度。
+pub const SETTINGS_NAV_W: f32 = 180.0;
+/// 分类栏中每一项的高度。
+pub const SETTINGS_NAV_ROW: f32 = 30.0;
+/// 右侧顶部标题行（「设置 › 外观」和关闭按钮）的高度。
+pub const SETTINGS_HEADER: f32 = 52.0;
+/// 组与右栏左右边缘的距离；行内的名称和控件再向内缩进 `SETTINGS_INSET`。
+pub const SETTINGS_PAD: f32 = 24.0;
+/// 行内名称和控件相对组边缘的内缩距离。
+pub const SETTINGS_INSET: f32 = 14.0;
+/// 两组之间的间距。
+pub const SETTINGS_GROUP_GAP: f32 = 16.0;
+/// 最后一组下方的留白。
+pub const SETTINGS_BOTTOM: f32 = 24.0;
+/// 一行的高度（名称下方没有说明文字时）。
+pub const SETTINGS_ROW: f32 = 40.0;
+/// 名称下方还有一行说明文字时的行高。
+pub const SETTINGS_ROW_TALL: f32 = 54.0;
+/// 文字、图标类控件（菜单的值、字体名、数值步进、版本号）的底色在可见内容右侧留出的边距。
+///
+/// 可见内容的右缘与组内分隔线的右端对齐，开关、分段控件、按钮这类有底色的控件右缘也对齐到
+/// 该处；悬停底色因此比可见内容向右多出这段边距。
+pub const SETTINGS_GLYPH_PAD: f32 = 8.0;
+/// 说明文字折成多行时，每多一行增加的行高：说明文字的行距。
+pub const SETTINGS_DESC_LINE: f32 = 18.0;
+/// 说明文字最多折成的行数；更窄时最后一行在末尾截短。
+pub const SETTINGS_DESC_LINES: usize = 3;
+
+/// 组上方标题行的高度（含与组之间的间距）。
+pub const SETTINGS_TITLE: f32 = 26.0;
+/// 组下方文字按钮（如「添加语言…」）的宽度。
+pub const SETTINGS_LINK_W: f32 = 120.0;
+/// 组下方文字按钮（如「添加语言…」）的高度。
+pub const SETTINGS_LINK_H: f32 = 30.0;
+/// 控件的高度。
+pub const SETTINGS_CONTROL_H: f32 = 28.0;
+/// 下拉菜单触发器文字左侧的内边距。
+pub const SETTINGS_POPUP_INSET: f32 = 10.0;
+/// 下拉菜单触发器为箭头和文字到箭头的间距预留的宽度。
+pub const SETTINGS_POPUP_ARROW_W: f32 = 16.0;
+/// 设置行右侧的文本输入框和链接控件的宽度。
+pub const SETTINGS_FIELD_W: f32 = 172.0;
+/// 设置行右侧按钮（「检查更新」）的宽度。
+pub const SETTINGS_BUTTON_W: f32 = 96.0;
+/// 加减控件中单个按钮的宽度。
+pub const SETTINGS_STEP_W: f32 = 28.0;
+/// 加减控件中数值区域的宽度。
+pub const SETTINGS_VALUE_W: f32 = 36.0;
+/// 开关的宽度。
+pub const SETTINGS_SWITCH_W: f32 = 32.0;
+/// 开关的高度。
+pub const SETTINGS_SWITCH_H: f32 = 18.0;
+/// 「外观」分段控件（自动、浅色、深色）每一段的宽度。
+pub const SETTINGS_SEGMENT_W: [f32; 3] = [48.0, 48.0, 48.0];
+
+// 功能对话框（新建工作树）的尺寸（逻辑像素）：标题行、边距、按钮高度沿用设置浮层的值，
+// 下面几项是对话框自己的表单：左边是名称，右边是框。
+/// 对话框的宽度：目录、分支名都放得下，又明显窄于设置浮层，与只做一件事的用途相称。
+pub const DIALOG_W: f32 = 460.0;
+/// 输入框、分支菜单、位置的高度，与提交信息框、侧栏搜索框相同
+/// （一行文字 20，上下各留 2）。
+pub const DIALOG_FIELD_H: f32 = 24.0;
+/// 名称列和框之间的距离。
+pub const DIALOG_LABEL_GAP: f32 = 12.0;
+/// 框内文字到框左右边缘的距离，与提交信息框相同。
+pub const DIALOG_FIELD_INSET: f32 = 10.0;
+/// 上下两个框之间的距离。
+pub const DIALOG_GAP: f32 = 10.0;
+/// 底部按钮（「取消」「创建」）的宽度。
+pub const DIALOG_BUTTON_W: f32 = 72.0;
+
+/// 「快捷键」页标题行中搜索框的宽度（逻辑像素）。
+pub const KEYS_SEARCH_W: f32 = 240.0;
+/// 搜索框右端「录制按键」按钮的边长（逻辑像素）：上下各离搜索框边缘 3。
+pub const KEYS_RECORD: f32 = SETTINGS_CONTROL_H - 6.0;
+/// 「快捷键」页列表一行的高度（逻辑像素）。
+pub const KEYS_ROW: f32 = 34.0;
+/// 「快捷键」页修改快捷键时录入框的最小宽度（逻辑像素），与设置页中字体输入框相同。
+pub const KEYS_FIELD_W: f32 = 160.0;
+/// 「快捷键」页修改快捷键时录入框和键帽的高度（逻辑像素）。
+pub const KEYS_FIELD_H: f32 = 26.0;
+/// 「快捷键」页中正在修改快捷键的一行展开后的高度（逻辑像素）：名称、键帽和按钮、说明各一行。
+pub const KEYS_EDIT_H: f32 = 108.0;
+
+/// 快速打开面板的宽度（逻辑像素）；列表中要放下「路径 + 文件名」，比查找条宽。
+pub const PICKER_WIDTH: f32 = 560.0;
+
+/// 红绿灯第一个按钮距窗口左边缘的距离（逻辑像素）：卡片左侧的留白加 14，按钮到卡片左边缘的
+/// 距离与到顶栏上下边缘的距离相近。
+pub const TRAFFIC_LIGHT_LEFT: f32 = ISLAND_MARGIN + 14.0;
+/// 红绿灯右端（最后一个按钮的右边缘）距窗口左边缘的距离（逻辑像素）的默认值：macOS 26 的
+/// 按钮边长 14、间距 23，即 `TRAFFIC_LIGHT_LEFT + 23 × 2 + 14`。
+///
+/// 窗口创建后按系统实际摆放的
+/// 位置更新（[`crate::layout::set_traffic_lights_end`]），macOS 15 及更早的间距是 20。非 macOS
+/// 没有红绿灯，为 0。
+pub const TRAFFIC_LIGHTS_END: f32 = if cfg!(any(target_os = "macos", target_arch = "wasm32")) {
+    TRAFFIC_LIGHT_LEFT + 23.0 * 2.0 + 14.0
+} else {
+    0.0
+};
+/// 红绿灯与右侧第一个图标之间的距离（逻辑像素，按两者可见的边缘计算）。
+///
+/// 与顶栏上并排的两个图标之间的距离相同：14 宽的图标在 `BUTTON` 宽的按钮里两侧各留 7，
+/// 加上按钮间的 `BUTTON_GAP`，共 16。
+pub const LIGHTS_GAP: f32 = (BUTTON - 14.0) + BUTTON_GAP;
+
+#[cfg(test)]
+mod tests;

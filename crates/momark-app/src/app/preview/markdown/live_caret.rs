@@ -1,0 +1,581 @@
+//! 可编辑 Markdown 的光标移动、折行归属和视口跟随适配器。
+//!
+//! 纯状态与导航算法位于 `momark_richtext::session`，本模块负责对接活动文档与滚动视图。
+
+use momark_richtext::{
+    horizontal_move_target, line_edge_target, resolve_vertical_position, row_affinity,
+    settle_caret_target, vertical_move_target,
+};
+
+use crate::app::{App, ScrollTarget};
+
+impl App {
+    /// 结束一次可编辑 Markdown 的编辑操作：清除竖直目标列并保持实时编辑态。
+    pub(in crate::app) fn finish_live_edit(&mut self) {
+        let doc = self.editor.active().map(|d| d.id);
+        self.preview.markdown.session.live.finish_edit(doc, false);
+    }
+
+    /// 重排之前光标所在的那一行的高度（相对内容顶部，不含留白），重排后据此保持它在屏幕上不动。
+    pub(crate) fn old_markdown_caret(
+        &mut self,
+        old: Option<&super::laid::Laid>,
+        source: usize,
+        live: Option<&super::laid::LiveKey>,
+        caret: usize,
+    ) -> Option<(usize, f32)> {
+        let source_changed = old.is_some_and(|laid| laid.source != source);
+        let doc = self.editor.active().map(|d| (d.id, d.revision));
+        let allow = self.preview.markdown.session.live.allow_caret_anchor(
+            caret,
+            self.scroll.keyed,
+            source_changed,
+            doc,
+        );
+        let old = old?;
+        if !allow {
+            return None;
+        }
+        let (_, y, h) = old.caret_point(caret)?;
+        if source_changed {
+            // A background parse can replace an approximate layout for the same
+            // edit. Anchor only its unchanged, visible caret; never chase one the
+            // user left offscreen by scrolling or moved since the last frame.
+            let scroll = self.preview.markdown.scroll();
+            if y + h <= scroll || y >= scroll + self.preview.markdown.area.h {
+                return None;
+            }
+        } else if old.live_revision() != live.map(|k| k.2)
+            || old.live_preedit() != live.map(|k| k.4.as_str())
+        {
+            return None;
+        }
+        Some((caret, old.content_y(y)))
+    }
+
+    /// 重排后光标所在的那一行在屏幕上不动：光标换了叶子块时，上面的块从原文换回排版（或反过来），
+    /// 高度变了，内容整体上下错开；按光标的新旧高度之差滚动。
+    pub(crate) fn keep_markdown_caret_still(
+        &mut self,
+        still: Option<(usize, f32)>,
+        laid: &super::laid::Laid,
+    ) {
+        if self.is_pane_gliding(ScrollTarget::Markdown) {
+            return;
+        }
+        let Some((source, before)) = still else {
+            return;
+        };
+        let Some((_, y, _)) = laid.caret_point(source) else {
+            return;
+        };
+        let dy = laid.content_y(y) - before;
+        if dy.abs() >= 0.5 {
+            let scroll = self.preview.markdown.scroll();
+            self.preview.markdown.scroll_to(scroll + dy);
+        }
+    }
+
+    /// 记录刚插入的可编辑空段，供光标移出时自动收回。
+    pub(super) fn remember_empty_paragraph(
+        &mut self,
+        previous_revision: u64,
+        start: usize,
+        trailing: usize,
+    ) {
+        if let Some(doc) = self
+            .editor
+            .active()
+            .filter(|doc| doc.revision != previous_revision)
+        {
+            let caret = doc.selection.head;
+            let end = caret + trailing * doc.line_ending.as_str().len();
+            self.preview.markdown.session.live.remember_empty(
+                doc.id,
+                doc.revision,
+                start..end,
+                caret,
+            );
+        } else {
+            self.preview.markdown.session.live.clear_empty();
+        }
+    }
+
+    /// 当前是否处于文末虚拟新增空行态（尚未写入原文与撤销栈）。
+    pub(crate) fn virtual_tail_active(&self) -> bool {
+        self.editor.active().is_some_and(|doc| {
+            self.preview
+                .markdown
+                .session
+                .live
+                .is_virtual_tail(doc.id, doc.revision)
+        })
+    }
+
+    /// 退出文末虚拟新增空行态（不修改原文，不影响脏标记）。
+    pub(in crate::app) fn clear_virtual_tail(&mut self) {
+        if self.virtual_tail_active() {
+            self.preview.markdown.session.live.clear_virtual_tail();
+            self.reset_blink();
+            self.request_redraw();
+        }
+    }
+
+    /// 返回可编辑预览光标当前是否停留在空行上（含段间空行与显式空行），用于专注模式弱化正文。
+    pub(crate) fn live_caret_on_blank_line(&self) -> bool {
+        let Some(doc) = self.editor.active() else {
+            return false;
+        };
+        let Some(rope) = doc.text().rope() else {
+            return false;
+        };
+        momark_richtext::caret_on_blank_line(rope, doc.selection)
+    }
+
+    /// 计算文末虚拟空行的光标绘制与滚动位置 `(x, y, h)`（相对预览内容顶部，含上留白）。
+    pub(crate) fn virtual_tail_caret_point(laid: &super::laid::Laid) -> (f32, f32, f32) {
+        momark_richtext::virtual_tail_caret_point(laid)
+    }
+
+    /// 单击正文下方时在文末进入虚拟空行态；未写入前不修改原文，也不污染脏状态。
+    pub(super) fn open_paragraph_below_body(&mut self) {
+        let Some(doc) = self.editor.active() else {
+            return;
+        };
+        if !doc.edits_text() || doc.readonly_reason().is_some() {
+            return;
+        }
+        let Some(rope) = doc.text().rope() else {
+            return;
+        };
+        if momark_richtext::commands::plan_open_paragraph_below_body(rope, doc.selection).is_some()
+        {
+            self.preview
+                .markdown
+                .session
+                .live
+                .enter_virtual_tail(doc.id, doc.revision);
+            self.follow_live_caret();
+            self.reset_blink();
+            self.request_redraw();
+        }
+    }
+
+    /// 将 `momark-richtext` 产出的 [`momark_richtext::EditPlan`] 应用到当前活动文档。
+    pub(super) fn apply_edit_plan(
+        &mut self,
+        plan: momark_richtext::EditPlan,
+        record_table: bool,
+    ) -> bool {
+        if plan.slide {
+            self.preview.markdown.slide = true;
+        }
+        let previous_revision = self.editor.active().map(|d| d.revision);
+        let changed = !plan.replace.is_empty() || !plan.insert.is_empty();
+        if let Some(doc) = self.editor.active_mut() {
+            doc.collapse_selections();
+            doc.selection = momark_core::Selection::new(plan.replace.start, plan.replace.end);
+        } else {
+            return false;
+        }
+        if changed {
+            let cmd = if plan.paste {
+                momark_editor::Command::Paste(plan.insert)
+            } else {
+                momark_editor::Command::Insert(plan.insert)
+            };
+            self.run_source_edit(cmd);
+        }
+        if let Some(doc) = self.editor.active_mut() {
+            let chars = doc.text().rope().map_or(0, ropey::Rope::len_chars);
+            doc.selection = momark_core::Selection::new(
+                plan.selection.anchor.min(chars),
+                plan.selection.head.min(chars),
+            );
+            if record_table && Some(doc.revision) != previous_revision {
+                self.preview
+                    .markdown
+                    .session
+                    .live
+                    .record_table_edit(doc.id, doc.revision);
+            }
+        }
+        true
+    }
+
+    /// 文档的最后一行属于代码块、表格、分隔线等不是正文的块时，在文末另起一段并把光标移到
+    /// 该段，返回是否已处理。
+    ///
+    /// 文档以换行符结束时光标可以直接移到末尾的空行，不需要处理。
+    pub(super) fn live_append_paragraph(&mut self) -> bool {
+        let Some(doc) = self.editor.active() else {
+            return false;
+        };
+        let Some(rope) = doc.text().rope() else {
+            return false;
+        };
+        let end_prose = self.live_prose_at(rope.len_bytes());
+        let open_fence = self.live_fenced().is_some_and(|fence| !fence.closed);
+        let crlf = doc.line_ending == momark_core::LineEnding::CrLf;
+        let Some(plan) =
+            momark_richtext::commands::plan_append_paragraph(rope, end_prose, open_fence, crlf)
+        else {
+            return false;
+        };
+        self.apply_edit_plan(plan, false);
+        let doc = self.editor.active().map(|d| d.id);
+        self.preview.markdown.session.live.finish_edit(doc, true);
+        self.reset_blink();
+        self.request_redraw();
+        true
+    }
+
+    /// ←→ 略过不显示的块标记和块间分隔行。普通文字和可编辑的空行交给编辑区处理。
+    pub(super) fn live_horizontal(&mut self, right: bool) -> bool {
+        self.preview.markdown.session.live.set_line_end(false, 0, 0);
+        let extend = self.pointer.modifiers.shift_key();
+        let body_start = self.property_body_start().unwrap_or(0);
+        let Some(doc) = self.editor.active() else {
+            return false;
+        };
+        let Some(rope) = doc.text().rope() else {
+            return false;
+        };
+        let preview = &self.preview.markdown;
+        let fresh = preview.doc == Some(doc.id) && preview.checked == Some(doc.revision);
+        let Some(target) = horizontal_move_target(
+            rope,
+            preview.session.parsed.as_deref(),
+            preview.session.layout.as_ref(),
+            fresh,
+            doc.selection,
+            right,
+            extend,
+            body_start,
+        ) else {
+            return false;
+        };
+        if let Some(doc) = self.editor.active_mut() {
+            doc.goal_cell = None;
+            doc.collapse_selections();
+            doc.selection = doc.selection.moved_to(target, extend);
+        }
+        self.finish_live_edit();
+        self.reset_blink();
+        self.request_redraw();
+        true
+    }
+
+    /// 编辑区的命令移动光标之后调用：光标落在不显示的块标记中时移到可见位置。
+    pub(in crate::app) fn live_settle_caret(&mut self, before: usize) {
+        if !self.markdown_live() {
+            return;
+        }
+        self.parse_markdown_inline();
+        let body_start = self.property_body_start().unwrap_or(0);
+        let Some(doc) = self.editor.active() else {
+            return;
+        };
+        if !doc.extra_selections().is_empty() {
+            return;
+        }
+        let Some(rope) = doc.text().rope() else {
+            return;
+        };
+        let preview = &self.preview.markdown;
+        let fresh = preview.doc == Some(doc.id) && preview.checked == Some(doc.revision);
+        let Some(settled) = settle_caret_target(
+            rope,
+            preview.session.parsed.as_deref(),
+            preview.session.layout.as_ref(),
+            fresh,
+            before,
+            doc.selection,
+            body_start,
+        ) else {
+            return;
+        };
+        if let Some(doc) = self.editor.active_mut() {
+            doc.selection = settled;
+        }
+        self.request_redraw();
+    }
+
+    /// 将光标移到所在显示行的开头或末尾（`end`），按住 ⇧ 时扩展选区。
+    pub(super) fn live_line_edge(&mut self, end: bool) -> bool {
+        if self.live_leaf().is_none_or(|l| !l.prose && !l.table) {
+            return false;
+        }
+        let extend = self.pointer.modifiers.shift_key();
+        let Some(source) = self.live_caret_source() else {
+            return false;
+        };
+        let upstream = self.live_upstream() == Some(source);
+        let Some(doc) = self.editor.active() else {
+            return false;
+        };
+        let Some(rope) = doc.text().rope() else {
+            return false;
+        };
+        let md = &self.preview.markdown;
+        let Some(laid) = md.session.layout.as_ref() else {
+            return false;
+        };
+        let Some((pos, wrapped)) = line_edge_target(
+            rope,
+            laid,
+            md.area.y,
+            md.area.w,
+            md.scroll(),
+            source,
+            upstream,
+            end,
+        ) else {
+            return false;
+        };
+        let Some(doc) = self.editor.active_mut() else {
+            return false;
+        };
+        let revision = doc.revision;
+        doc.goal_cell = None;
+        doc.collapse_selections();
+        let doc_id = doc.id;
+        doc.selection = doc.selection.moved_to(pos, extend);
+        self.preview.markdown.session.live.finish_line_end_move(
+            Some(doc_id),
+            wrapped,
+            pos,
+            revision,
+        );
+        self.reset_blink();
+        self.request_redraw();
+        true
+    }
+
+    /// 原文位置 `source` 位于折行处时，判断窗口纵坐标 `y` 是否更接近上一显示行。
+    pub(super) fn live_row_affinity(&self, source: usize, y: f32) -> bool {
+        let Some(laid) = self.preview.markdown.session.layout.as_ref() else {
+            return false;
+        };
+        let content_y = y - (self.preview.markdown.area.y - self.preview.markdown.scroll());
+        row_affinity(laid, source, content_y)
+    }
+
+    /// 可编辑的预览中光标应画在上一显示行末尾时，返回光标的原文位置（字节偏移）。
+    pub(crate) fn live_upstream(&self) -> Option<usize> {
+        let doc = self.editor.active()?;
+        self.preview
+            .markdown
+            .session
+            .live
+            .is_upstream(doc.selection.head, doc.revision)
+            .then(|| self.live_caret_source())
+            .flatten()
+    }
+
+    /// 将光标向下（`down`）或向上移动一个显示行，或 `by` 逻辑像素；移出第一行、最后一行时
+    /// 移到文档的开头、末尾。
+    pub(super) fn live_vertical(&mut self, down: bool, by: Option<f32>) {
+        let extend = self.pointer.modifiers.shift_key();
+        let Some(source) = self.live_caret_source() else {
+            return;
+        };
+        let Some(laid) = self.preview.markdown.session.layout.as_ref() else {
+            return;
+        };
+        let Some((x, y, h)) =
+            laid.caret_point_with_affinity(source, self.live_upstream() == Some(source))
+        else {
+            return;
+        };
+        let (head, doc_rev) = self
+            .editor
+            .active()
+            .map_or((0, 0), |d| (d.selection.head, d.revision));
+        let goal = self
+            .preview
+            .markdown
+            .session
+            .live
+            .goal_x_for(head, doc_rev, x);
+        let moved = vertical_move_target(
+            laid,
+            self.preview.markdown.area.y,
+            self.preview.markdown.scroll(),
+            y,
+            h,
+            goal,
+            down,
+            by,
+        );
+        // 文档以代码块、表格、分隔线等结束：再向下时在其后另起一段，光标有处可去。
+        if moved.is_none() && down && !extend && self.live_append_paragraph() {
+            return;
+        }
+        // 仍在原来的行上（已是第一行或最后一行）时，移到可编辑正文的开头、末尾。
+        let body_start = self.property_body_start().unwrap_or(0);
+        let parsed = self.preview.markdown.session.parsed.clone();
+        let fresh = self.editor.active().is_some_and(|doc| {
+            self.preview.markdown.doc == Some(doc.id)
+                && self.preview.markdown.checked == Some(doc.revision)
+        });
+        let (pos, upstream) = {
+            let Some(doc) = self.editor.active() else {
+                return;
+            };
+            let Some(rope) = doc.text().rope() else {
+                return;
+            };
+            resolve_vertical_position(
+                rope,
+                parsed.as_deref(),
+                self.preview.markdown.session.layout.as_ref(),
+                fresh,
+                moved,
+                down,
+                body_start,
+            )
+        };
+        let Some(doc) = self.editor.active_mut() else {
+            return;
+        };
+        doc.goal_cell = None;
+        doc.collapse_selections();
+        doc.selection = doc.selection.moved_to(pos, extend);
+        let (doc_id, revision) = (doc.id, doc.revision);
+        self.preview.markdown.session.live.finish_vertical_move(
+            Some(doc_id),
+            upstream,
+            pos,
+            revision,
+            goal,
+        );
+        self.preview.markdown.selection = None;
+        self.reset_blink();
+        self.request_redraw();
+    }
+
+    /// 可编辑的预览在本帧是否将光标所在的块显示为原文。
+    pub(crate) fn live_editing(&mut self) -> bool {
+        if !self.markdown_live() {
+            return false;
+        }
+        let (Some(source), Some(doc)) = (self.live_caret_source(), self.editor.active()) else {
+            return false;
+        };
+        self.preview
+            .markdown
+            .session
+            .live
+            .sync_editing(doc.id, source, doc.revision)
+    }
+
+    /// 可编辑的预览中是否显示文字光标。
+    pub(crate) fn live_caret_shown(&self) -> bool {
+        let doc = self.editor.active().map(|d| d.id);
+        self.preview.markdown.session.live.caret_shown_for(doc)
+    }
+
+    /// 在可编辑的预览中开始编辑（点击、移动光标、组字）：光标所在的块显示原文。
+    pub(in crate::app) fn start_live_editing(&mut self) {
+        let doc = self.editor.active().map(|d| d.id);
+        self.preview.markdown.session.live.begin_editing(doc);
+    }
+
+    /// 结束一次会重置折行归属的编辑操作：清除导航记忆并保持实时编辑态。
+    pub(super) fn finish_live_edit_reset_line(&mut self) {
+        let doc = self.editor.active().map(|d| d.id);
+        self.preview.markdown.session.live.finish_edit(doc, true);
+    }
+
+    /// 可编辑的预览中光标位置改变（输入、点击、移动、查找）后，滚动使光标可见并与边缘保留
+    /// 一行的距离；光标未移动、仅滚动时不处理。
+    pub(crate) fn follow_live_caret(&mut self) {
+        let source = self
+            .markdown_live()
+            .then(|| self.live_caret_source())
+            .flatten();
+        let current = source
+            .zip(self.editor.active())
+            .map(|(source, doc)| (doc.id, source, doc.revision));
+        if !self.preview.markdown.session.live.advance_followed(current) {
+            return;
+        }
+        let (Some(source), Some(doc)) = (source, self.editor.active()) else {
+            return;
+        };
+        // 全选不滚动：选区的终点在文末，滚动过去会离开正在阅读的位置。
+        let chars = doc.text().rope().map_or(0, ropey::Rope::len_chars);
+        if doc.selection.from() == 0 && doc.selection.to() >= chars && chars > 0 {
+            return;
+        }
+        let virtual_tail = self.virtual_tail_active();
+        let upstream = self.live_upstream() == Some(source);
+        let Some(laid) = self.preview.markdown.session.layout.as_ref() else {
+            return;
+        };
+        let Some((_, y, h)) = (if virtual_tail {
+            Some(Self::virtual_tail_caret_point(laid))
+        } else {
+            laid.caret_point_with_affinity(source, upstream)
+        }) else {
+            return;
+        };
+        let keyed = self.scroll.keyed;
+        let typewriter = self.markdown_typewriter();
+        let md = &mut self.preview.markdown;
+        let (scroll, view) = (md.scroll(), md.area.h);
+        let Some(action) =
+            momark_richtext::follow_caret_scroll(y, h, scroll, view, typewriter, keyed)
+        else {
+            return;
+        };
+        match action {
+            momark_richtext::ScrollFollow::Glide(to) => {
+                self.glide_pane_to(ScrollTarget::Markdown, to);
+            }
+            momark_richtext::ScrollFollow::Jump(to) => {
+                self.preview.markdown.scroll_to(to);
+            }
+        }
+    }
+
+    /// 打开或切入空白 Markdown 文档时默认聚焦到可编辑预览并点亮光标。
+    ///
+    /// 每次绘制前都会调用；同一篇文档（且可编辑状态不变）只在切入时判断一次，否则空白笔记会
+    /// 在每一帧把焦点从文件树的命名输入框、搜索框等处抢回编辑区。
+    pub(in crate::app) fn auto_focus_empty_markdown(&mut self) {
+        let live = self.markdown_live();
+        let seen = self.editor.active().map(|doc| (doc.id, live));
+        if self.preview.markdown.auto_focus_seen == seen {
+            return;
+        }
+        self.preview.markdown.auto_focus_seen = seen;
+        if !live || self.focus != crate::app::Focus::Editor {
+            return;
+        }
+        let body_start = self.property_body_start().unwrap_or(0);
+        let Some(doc) = self.editor.active() else {
+            return;
+        };
+        if doc.reading.is_some() {
+            return;
+        }
+        let Some(rope) = doc.text().rope() else {
+            return;
+        };
+        let start = body_start.min(rope.len_chars());
+        if !rope.slice(start..).chars().all(char::is_whitespace) {
+            return;
+        }
+        let caret = rope.len_chars().max(start);
+        if let Some(doc) = self.editor.active_mut() {
+            doc.goal_cell = None;
+            doc.collapse_selections();
+            doc.selection = momark_core::Selection::point(caret);
+        }
+        self.focus = crate::app::Focus::Editor;
+        self.start_live_editing();
+        self.reset_blink();
+    }
+}

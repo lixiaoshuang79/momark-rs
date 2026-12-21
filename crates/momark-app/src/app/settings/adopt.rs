@@ -1,0 +1,195 @@
+//! 采用配置文件中的新配置：按变化的项更新本窗口。
+
+use super::*;
+
+impl App {
+    /// 改用配置文件中刚写好的配置 `config`，按变化的项更新本窗口。
+    ///
+    /// `config` 由另一个窗口写入，或者是本窗口写回时文件中带有手动修改的项。更新的内容包括字体和
+    /// 字号、Tab 宽度、主题和各开关，效果与在本窗口的设置页中修改相同，只是不再写文件。
+    pub(crate) fn adopt_config(&mut self, config: Config) {
+        let old = std::mem::replace(&mut self.config, config);
+        let new = &self.config;
+        if old.keymap != new.keymap || old.shortcuts != new.shortcuts {
+            for problem in crate::keymap::install_from(new) {
+                eprintln!("momark: {problem}");
+            }
+            self.keymap_changed();
+        }
+        let new = &self.config;
+        let zoom = old.ui_zoom != new.ui_zoom;
+        let fonts = old.editor_font != new.editor_font
+            || old.markdown_body_font != new.markdown_body_font
+            || old.editor_size != new.editor_size
+            || old.markdown_custom_font_size != new.markdown_custom_font_size
+            || old.markdown_font_size != new.markdown_font_size
+            || old.terminal_font != new.terminal_font
+            || old.terminal_size != new.terminal_size;
+        let theme = (old.theme != new.theme || old.dark_theme != new.dark_theme)
+            || old.light_theme != new.light_theme;
+        let tab_width = (old.tab_width != new.tab_width)
+            .then_some(new.tab_width)
+            .flatten();
+        let terminal = old.terminal_minimum_contrast != new.terminal_minimum_contrast
+            || old.terminal_bold_is_bright != new.terminal_bold_is_bright;
+        let (wrap, sticky) = (
+            old.word_wrap != new.word_wrap,
+            old.sticky_scroll != new.sticky_scroll,
+        );
+        let images = old.markdown_remote_images != new.markdown_remote_images;
+        let writing_focus = old.markdown_focus != new.markdown_focus;
+        let minimap = old.minimap != new.minimap
+            || old.line_numbers != new.line_numbers
+            || old.status_bar != new.status_bar
+            || old.ui_menu_button != new.ui_menu_button
+            || old.outline != new.outline;
+        let hide_outline = old.outline != new.outline && new.outline == Some(false);
+        let stop_preview_tabs =
+            old.preview_on_click != new.preview_on_click && new.preview_on_click == Some(false);
+        let compact = old.compact_folders != new.compact_folders;
+        let file_excludes =
+            old.files_exclude != new.files_exclude || old.files_visibility != new.files_visibility;
+        let default_eol_changed = old.default_line_ending != new.default_line_ending;
+        let diff_layout = old.diff_inline != new.diff_inline;
+        // 窗口字体同步。
+        let language = old.language != new.language;
+        if language {
+            crate::set_locale(new.language.unwrap_or_default().resolve());
+        }
+        let title_bar = old.ui_native_title_bar != new.ui_native_title_bar;
+        let terminal_module = old.terminal_enabled != new.terminal_enabled;
+        let stop_terminal = terminal_module && new.terminal_enabled == Some(false);
+        let attribution_enabled_changed = old.attribution_enabled != new.attribution_enabled;
+        let experimental_agent_changed = old.experimental_agent != new.experimental_agent;
+        let experimental_extensions_changed =
+            old.experimental_extensions != new.experimental_extensions;
+
+        if fonts || language {
+            // 别的窗口已经用上了这些字体，这里也用得上；万一用不上，留着原来的字体。
+            let _ = self.apply_fonts();
+        }
+        if zoom {
+            self.apply_zoom();
+        }
+        if let Some(width) = tab_width {
+            self.editor.tab_width = width;
+            self.ensure_caret_visible();
+        }
+        if theme {
+            self.apply_theme(self.config.theme.unwrap_or(ThemeChoice::Auto));
+        } else if terminal {
+            self.terminal_theme_changed();
+        }
+        if sticky {
+            self.caches.sticky_cache = None;
+        }
+        if wrap {
+            self.word_wrap_changed();
+        }
+        if minimap || terminal_module {
+            self.relayout();
+        }
+        if hide_outline {
+            self.outline_disabled();
+        }
+        if stop_preview_tabs {
+            self.preview_tab = None;
+        }
+        if compact {
+            self.apply_compact_folders();
+        }
+        if default_eol_changed {
+            self.editor.default_line_ending = self
+                .config
+                .default_line_ending
+                .map(momark_config::DefaultEol::to_line_ending);
+        }
+        if file_excludes {
+            self.apply_file_filters();
+        }
+        if diff_layout {
+            self.apply_diff_layout();
+        }
+        momark_editor::proxy::follow_system_proxy(self.config.system_proxy != Some(false));
+        self.sync_update_channel();
+        if images {
+            self.preview.markdown.forget_images();
+        }
+        if writing_focus {
+            self.apply_markdown_focus(self.config.markdown_focus == Some(true));
+        }
+        if stop_terminal {
+            self.stop_terminal();
+        }
+        // 模块关闭后它的那一页不再列出：设置停在该页时回到「通用」。
+        if self.settings.open
+            && let Some(page) = self.settings.selected.page()
+            && !SettingsPage::listed(self.settings_modules()).any(|p| p == page)
+        {
+            self.settings_show_page(SettingsPage::General);
+        }
+        if title_bar {
+            self.sync_title_bar();
+        }
+        self.refresh_project_attribution();
+        if !self.agent_enabled() {
+            self.attribution.last_paste = None;
+        }
+        if experimental_extensions_changed {
+            self.sync_extensions();
+        }
+        if (attribution_enabled_changed || experimental_agent_changed) && self.attribution_enabled()
+        {
+            let ids: Vec<DocumentId> = self.editor.documents.iter().map(|d| d.id).collect();
+            for id in ids {
+                self.load_document_attribution(id);
+            }
+        }
+        self.relayout();
+        self.request_redraw();
+    }
+
+    /// 设置何时显示空格和制表符。
+    pub(in crate::app) fn set_render_whitespace(
+        &mut self,
+        choice: momark_config::RenderWhitespace,
+    ) {
+        self.config.render_whitespace = Some(choice);
+        self.save_config();
+        self.request_redraw();
+    }
+
+    /// 设置新建终端时运行的命令（`terminal.shell`）；`None` 表示系统默认。已打开的终端不受影响。
+    pub(in crate::app) fn set_terminal_shell(&mut self, command: Option<String>) {
+        self.settings.selected = Setting::TerminalShell;
+        self.config.terminal_shell = command;
+        self.save_config();
+        self.request_redraw();
+    }
+
+    /// 设置终端面板的位置：`right` 为编辑区右侧，否则为下方。
+    pub(in crate::app) fn set_terminal_position(&mut self, right: bool) {
+        if right != self.terminal_right() {
+            self.toggle_terminal_position();
+        }
+    }
+
+    /// 设置终端标签的位置：`right` 为右侧，否则为顶部。
+    pub(in crate::app) fn set_terminal_tab_position(&mut self, right: bool) {
+        self.settings.selected = Setting::TerminalTabPosition;
+        if right == (self.config.terminal_vertical_tabs == Some(true)) {
+            return;
+        }
+        self.config.terminal_vertical_tabs = Some(right);
+        self.relayout();
+        self.save_config();
+        self.request_redraw();
+    }
+
+    /// 设置终端中用作 Meta 键的 ⌥。
+    pub(in crate::app) fn set_option_as_meta(&mut self, choice: momark_config::OptionAsMeta) {
+        self.config.option_as_meta = Some(choice);
+        self.save_config();
+        self.request_redraw();
+    }
+}

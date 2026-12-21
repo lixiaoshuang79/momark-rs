@@ -1,0 +1,16 @@
+/target/
+/fixtures/quiet-md/
+samples/
+.DS_Store
+release/out/
+/docs/local/
+.idea/
+.vscode/
+.momark/
+/references/
+/promo-video/
+/dist/
+/assets/fonts/Anthropic.ttf
+/assets/fonts/AnthropicSerif.ttf
+__pycache__/
+*.pyc

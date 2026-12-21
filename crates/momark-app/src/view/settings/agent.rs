@@ -1,0 +1,312 @@
+//! 设置中的「连接 Agent」页：参考 Quiet.md 的卡片式排版，按卡片展示 Skill 安装、
+//! Agent 自助配置提示词、`momark-cli` 示例命令以及 AI 内容归属开关与 Hook 命令。
+
+use web_time::Instant;
+
+use momark_render::{Faux, FontKind, Frame, Rect};
+
+use super::*;
+use crate::layout::settings::agent::{
+    BetaBanner, CARD_PAD_X, CARD_PAD_Y, CARD_RADIUS, CardGeom, HeaderAction, SNIPPET_LINE_H,
+    SNIPPET_PAD_X, SNIPPET_PAD_Y, SNIPPET_RADIUS, SnippetBox, TOGGLE_ROW_H, compute,
+};
+use crate::layout::{Setting, SettingsPage, SettingsPart, settings_thumb};
+
+const BOLD: Faux = Faux {
+    bold: true,
+    italic: false,
+    weight: None,
+};
+
+/// 绘制「连接 Agent」卡片页，并记录当前帧全部可点击区域。
+pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>, body: Rect) -> Option<Rect> {
+    let layout = compute(app, body, &mut |font, size, text| {
+        frame.measure(font, size, text)
+    });
+    let max_scroll = layout.max_scroll();
+    app.settings.agent_content_h = layout.content_h;
+
+    let now = Instant::now();
+    let copied_setting = app
+        .settings
+        .copied
+        .and_then(|(s, until)| (now < until).then_some(s));
+
+    draw_beta_banner(app, frame, &layout.banner, body);
+    for card in &layout.cards {
+        draw_card(app, frame, card, body, copied_setting);
+    }
+
+    let page = SettingsPage::Agent as u64;
+    let thumb = settings_thumb(body, app.settings.scroll, max_scroll);
+    let look = app.scrollbar_look(
+        ScrollArea::Settings,
+        page,
+        app.settings.scroll,
+        thumb.map(|_| body),
+    );
+    if let Some(thumb) = thumb {
+        let color = look.color(app.palette.scrollbar, app.palette.scrollbar_active);
+        frame.rounded(thumb, color, 2.0);
+    }
+
+    app.hits.agent_parts = layout.parts;
+    None
+}
+
+fn draw_beta_banner(app: &App, frame: &mut Frame<'_>, banner: &BetaBanner, clip: Rect) {
+    if banner.rect.bottom() < clip.y || banner.rect.y > clip.bottom() {
+        return;
+    }
+    let p = &app.palette;
+    frame.rect_clipped(banner.rect, p.editor_bg, CARD_RADIUS, clip);
+    let outline = icons::rounded_outline(
+        banner.rect.x,
+        banner.rect.y,
+        banner.rect.w,
+        banner.rect.h,
+        CARD_RADIUS,
+    );
+    frame.stroke(&outline, 1.0, p.border, clip);
+
+    let title_row = Rect::new(
+        banner.rect.x + CARD_PAD_X,
+        banner.rect.y + CARD_PAD_Y,
+        banner.rect.w,
+        20.0,
+    );
+    let metrics = frame.metrics(FontKind::Ui, app.fonts.ui);
+    let title_baseline = baseline_in(title_row, metrics.ascent, metrics.descent);
+    frame.text_faux(
+        FontKind::Ui,
+        BOLD,
+        app.fonts.ui,
+        title_row.x,
+        title_baseline,
+        banner.title,
+        p.text,
+        clip,
+    );
+
+    let (badge, rect) = banner.badge;
+    frame.rect_clipped(rect, p.group_bg, rect.h / 2.0, clip);
+    let pill_outline = icons::rounded_outline(rect.x, rect.y, rect.w, rect.h, rect.h / 2.0);
+    frame.stroke(&pill_outline, 1.0, p.border, clip);
+    let w = frame.measure(FontKind::Ui, app.fonts.ui_small, badge);
+    let x = rect.x + (rect.w - w) / 2.0;
+    ui_text_small(frame, app, x, rect, badge, p.text_muted, clip);
+
+    for (i, line) in banner.desc_lines.iter().enumerate() {
+        let row = Rect::new(
+            banner.rect.x + CARD_PAD_X,
+            banner.desc_top + i as f32 * SETTINGS_DESC_LINE,
+            banner.rect.w - CARD_PAD_X * 2.0,
+            SETTINGS_DESC_LINE,
+        );
+        ui_text_small(frame, app, row.x, row, line, p.text_muted, clip);
+    }
+}
+
+fn draw_card(
+    app: &App,
+    frame: &mut Frame<'_>,
+    card: &CardGeom,
+    clip: Rect,
+    copied_setting: Option<Setting>,
+) {
+    if card.rect.bottom() < clip.y || card.rect.y > clip.bottom() {
+        return;
+    }
+    let p = &app.palette;
+    frame.rect_clipped(card.rect, p.editor_bg, CARD_RADIUS, clip);
+    let outline = icons::rounded_outline(
+        card.rect.x,
+        card.rect.y,
+        card.rect.w,
+        card.rect.h,
+        CARD_RADIUS,
+    );
+    frame.stroke(&outline, 1.0, p.border, clip);
+
+    let title_y = card.rect.y + CARD_PAD_Y;
+    let title_row = Rect::new(card.rect.x + CARD_PAD_X, title_y, card.rect.w, 22.0);
+    let metrics = frame.metrics(FontKind::Ui, app.fonts.ui);
+    let title_baseline = baseline_in(title_row, metrics.ascent, metrics.descent);
+    frame.text_faux(
+        FontKind::Ui,
+        BOLD,
+        app.fonts.ui,
+        title_row.x,
+        title_baseline,
+        card.title,
+        p.text,
+        clip,
+    );
+
+    if let Some((badge, rect)) = card.badge {
+        frame.rect_clipped(rect, p.group_bg, rect.h / 2.0, clip);
+        let pill_outline = icons::rounded_outline(rect.x, rect.y, rect.w, rect.h, rect.h / 2.0);
+        frame.stroke(&pill_outline, 1.0, p.border, clip);
+        let w = frame.measure(FontKind::Ui, app.fonts.ui_small, badge);
+        let x = rect.x + (rect.w - w) / 2.0;
+        ui_text_small(frame, app, x, rect, badge, p.text_muted, clip);
+    }
+
+    if let Some(action) = &card.action {
+        draw_header_action(app, frame, action, clip);
+    }
+
+    for (i, line) in card.desc_lines.iter().enumerate() {
+        let row = Rect::new(
+            card.rect.x + CARD_PAD_X,
+            card.desc_top + i as f32 * SETTINGS_DESC_LINE,
+            card.rect.w - CARD_PAD_X * 2.0,
+            SETTINGS_DESC_LINE,
+        );
+        ui_text_small(frame, app, row.x, row, line, p.text_muted, clip);
+    }
+
+    if let Some(group) = card.toggle_group {
+        frame.rect_clipped(group, p.group_bg, SNIPPET_RADIUS, clip);
+        let sep_y = group.y + TOGGLE_ROW_H;
+        frame.rect_clipped(
+            Rect::new(
+                group.x + SETTINGS_INSET,
+                sep_y,
+                (group.w - SETTINGS_INSET * 2.0).max(0.0),
+                1.0,
+            ),
+            p.separator,
+            0.0,
+            clip,
+        );
+        for toggle in &card.toggles {
+            ui_text(
+                frame,
+                app,
+                toggle.row.x + SETTINGS_INSET,
+                toggle.row,
+                toggle.label,
+                p.text,
+                clip,
+            );
+            let on = if app.switch_on(toggle.setting) {
+                1.0
+            } else {
+                0.0
+            };
+            let t = match app.settings.switch_slide {
+                Some((setting, clock)) if setting == toggle.setting => clock.between(1.0 - on, on),
+                _ => on,
+            };
+            super::controls::switch(frame, p, toggle.track, t, clip);
+        }
+    }
+
+    draw_snippet(
+        app,
+        frame,
+        &card.snippet,
+        clip,
+        copied_setting == Some(card.snippet.setting),
+    );
+}
+
+fn draw_header_action(app: &App, frame: &mut Frame<'_>, action: &HeaderAction, clip: Rect) {
+    let p = &app.palette;
+    let hovered = action
+        .part
+        .is_some_and(|part| app.settings.hover == Some(part));
+
+    if action.is_link {
+        if hovered {
+            frame.rect_clipped(action.rect, p.hover, RADIUS_ROW, clip);
+        }
+        let icon_center = (
+            action.rect.right() - 10.0,
+            action.rect.y + action.rect.h / 2.0,
+        );
+        let color = if hovered { p.accent } else { p.text_muted };
+        icons::external(frame, icon_center, color, clip);
+        let text_w = frame.measure(FontKind::Ui, app.fonts.ui_small, action.label);
+        ui_text_small(
+            frame,
+            app,
+            icon_center.0 - 8.0 - text_w,
+            action.rect,
+            action.label,
+            color,
+            clip,
+        );
+        return;
+    }
+
+    if action.installed_badge {
+        frame.rect_clipped(
+            action.rect,
+            p.git_added.alpha(0.12),
+            action.rect.h / 2.0,
+            clip,
+        );
+        let w = frame.measure(FontKind::Ui, app.fonts.ui_small, action.label);
+        let x = action.rect.x + (action.rect.w - w) / 2.0;
+        ui_text_small(frame, app, x, action.rect, action.label, p.git_added, clip);
+        return;
+    }
+
+    if hovered {
+        frame.rect_clipped(action.rect, p.hover, RADIUS_ROW, clip);
+    } else {
+        frame.rect_clipped(action.rect, p.editor_bg, RADIUS_ROW, clip);
+    }
+    let border = icons::rounded_outline(
+        action.rect.x,
+        action.rect.y,
+        action.rect.w,
+        action.rect.h,
+        RADIUS_ROW,
+    );
+    frame.stroke(&border, 1.0, p.border, clip);
+    let w = frame.measure(FontKind::Ui, app.fonts.ui_small, action.label);
+    let x = action.rect.x + (action.rect.w - w) / 2.0;
+    ui_text_small(frame, app, x, action.rect, action.label, p.text, clip);
+}
+
+fn draw_snippet(app: &App, frame: &mut Frame<'_>, snippet: &SnippetBox, clip: Rect, copied: bool) {
+    let p = &app.palette;
+    let hovered = app.settings.hover == Some(SettingsPart::Action(snippet.setting));
+    frame.rect_clipped(snippet.rect, p.group_bg, SNIPPET_RADIUS, clip);
+    if hovered {
+        frame.rect_clipped(
+            snippet.rect,
+            p.hover.alpha(p.hover.a * 0.45),
+            SNIPPET_RADIUS,
+            clip,
+        );
+    }
+
+    let size = app.fonts.ui_small;
+    let metrics = frame.metrics(snippet.font, size);
+    let text_x = snippet.rect.x + SNIPPET_PAD_X;
+    for (i, line) in snippet.lines.iter().enumerate() {
+        let row = Rect::new(
+            text_x,
+            snippet.rect.y + SNIPPET_PAD_Y + i as f32 * SNIPPET_LINE_H,
+            (snippet.copy_btn.x - 8.0 - text_x).max(0.0),
+            SNIPPET_LINE_H,
+        );
+        let baseline = baseline_in(row, metrics.ascent, metrics.descent);
+        frame.text(snippet.font, size, text_x, baseline, line, p.text, clip);
+    }
+
+    if hovered {
+        frame.rect_clipped(snippet.copy_btn, p.hover, RADIUS_ROW, clip);
+    }
+    let icon_center = center(snippet.copy_btn);
+    if copied {
+        icons::done(frame, icon_center, p.git_added, clip);
+    } else {
+        let color = if hovered { p.text } else { p.text_muted };
+        icons::copy(frame, icon_center, color, clip);
+    }
+}

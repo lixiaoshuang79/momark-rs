@@ -1,0 +1,11 @@
+# Nemo action, installed to /usr/share/nemo/actions. Applies to the empty space of the folder being
+# viewed; %P is that folder.
+[Nemo Action]
+Name=Open in Momark
+Name[zh_CN]=在 Momark 中打开
+Comment=Open this folder in Momark
+Comment[zh_CN]=在 Momark 中打开当前文件夹
+Exec=momark %P
+Icon-Name=momark
+Selection=none
+Extensions=any;

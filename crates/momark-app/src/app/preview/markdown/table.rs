@@ -1,0 +1,403 @@
+//! 可编辑 Markdown 表格的绘制几何和鼠标命中。
+
+use momark_render::Rect;
+pub(crate) use momark_richtext::table::{
+    TableBar, TableHover, col_boundaries, col_pill_rect, col_plus_rect, col_resize_at,
+    corner_button_rect, hover_at, row_boundaries, row_pill_rect, row_plus_rect,
+};
+
+use super::{App, DocumentId};
+
+/// 实时表格的矩形多单元格选区（从锚点格到焦点格，行号均按视觉行计）。
+pub(crate) type TableSelection = momark_richtext::TableSelection<DocumentId>;
+
+/// 正在进行的表格列宽拖拽状态。
+pub(crate) type TableColResize = momark_richtext::TableColResize<DocumentId>;
+
+/// 正在进行的表格行或列手柄拖拽状态。
+pub(crate) type TableHandleDrag = momark_richtext::TableHandleDrag<DocumentId>;
+
+impl App {
+    /// 当前激活且与文档版本一致的可编辑表格矩形选区。
+    pub(crate) fn active_table_selection(&self) -> Option<TableSelection> {
+        let sel = self.preview.markdown.table_selection.as_ref()?;
+        let doc = self.editor.active()?;
+        sel.matches(doc.id, doc.revision).then(|| sel.clone())
+    }
+
+    /// 返回窗口坐标 `(x, y)` 命中的可编辑表格及单元格 `(hit, row, col)`。
+    pub(crate) fn table_cell_at(
+        &self,
+        x: f32,
+        y: f32,
+    ) -> Option<(crate::app::hits::TableHit, usize, usize)> {
+        let doc = self.editor.active()?;
+        if !self.preview.markdown.is_checked(doc.revision) {
+            return None;
+        }
+        let hit = self
+            .hits
+            .markdown_tables
+            .iter()
+            .find(|hit| hit.visible.contains(x, y))?;
+        let (row, col) = momark_richtext::table::cell_coords(hit, x, y)?;
+        Some((hit.clone(), row, col))
+    }
+
+    /// 将 `(x, y)` 夹紧到指定块 `block` 表格的可见区域后，返回命中的单元格 `(hit, row, col)`。
+    pub(crate) fn table_cell_in(
+        &self,
+        block: usize,
+        x: f32,
+        y: f32,
+    ) -> Option<(crate::app::hits::TableHit, usize, usize)> {
+        let doc = self.editor.active()?;
+        if !self.preview.markdown.is_checked(doc.revision) {
+            return None;
+        }
+        let hit = self
+            .hits
+            .markdown_tables
+            .iter()
+            .find(|hit| hit.block == block)?;
+        let (row, col) = momark_richtext::table::cell_in_visible(hit, x, y)?;
+        Some((hit.clone(), row, col))
+    }
+}
+
+impl App {
+    pub(super) fn press_table_control(
+        &mut self,
+        block: usize,
+        action: momark_richtext::overlay::TableControl,
+        rect: Rect,
+    ) {
+        use crate::app::input::context_menu::{MenuTarget, TableMenuKind};
+        use momark_richtext::overlay::TableControl;
+        let Some((doc_id, revision, readonly)) = self
+            .editor
+            .active()
+            .map(|doc| (doc.id, doc.revision, doc.readonly_reason().is_some()))
+        else {
+            return;
+        };
+        let Some(hit) = self
+            .hits
+            .markdown_tables
+            .iter()
+            .find(|hit| hit.block == block)
+            .cloned()
+        else {
+            return;
+        };
+        let (kind, position) = match action {
+            TableControl::InsertColumn(at) => {
+                if !readonly {
+                    self.run_table_handle_op(hit.range, 0, 0, &format!("insert-col:{at}"));
+                }
+                return;
+            }
+            TableControl::InsertRow(at) => {
+                if !readonly {
+                    self.run_table_handle_op(hit.range, 0, 0, &format!("insert-row:{at}"));
+                }
+                return;
+            }
+            TableControl::Menu => (TableMenuKind::Table, (rect.x, rect.bottom() + 4.0)),
+            TableControl::Column(col) => (
+                TableMenuKind::Column {
+                    col,
+                    cols: hit.cols.len(),
+                    align: hit.aligns.get(col).copied().unwrap_or_default(),
+                },
+                (rect.x, rect.bottom() + 6.0),
+            ),
+            TableControl::Row(row) => (
+                TableMenuKind::Row {
+                    row,
+                    rows: hit.rows.len(),
+                },
+                (rect.right() + 6.0, rect.y),
+            ),
+        };
+        self.open_context_menu(
+            MenuTarget::TableHandle {
+                doc: doc_id,
+                revision,
+                block,
+                range: hit.range,
+                kind,
+            },
+            position,
+        );
+    }
+
+    /// 若点中了可拖拽的表格行手柄（数据行 `row >= 1`）或列手柄，进入 `Drag::TableHandle` 准备状态。
+    pub(in crate::app) fn start_table_handle_drag(
+        &mut self,
+        link_index: usize,
+        start: (f32, f32),
+    ) -> bool {
+        use momark_richtext::overlay::ControlHandle;
+        let Some((doc_id, revision)) = self
+            .editor
+            .active()
+            .filter(|doc| doc.readonly_reason().is_none())
+            .map(|doc| (doc.id, doc.revision))
+        else {
+            return false;
+        };
+        let Some(ControlHandle::Table { block, action }) =
+            self.hits.markdown_controls.get(&link_index)
+        else {
+            return false;
+        };
+        let block = *block;
+        let action = *action;
+        let Some(hit) = self
+            .hits
+            .markdown_tables
+            .iter()
+            .find(|t| t.block == block)
+            .cloned()
+        else {
+            return false;
+        };
+        let Some(drag) =
+            TableHandleDrag::start_for_control(doc_id, revision, &hit, action, start, link_index)
+        else {
+            return false;
+        };
+        self.preview.markdown.table_drag = Some(drag);
+        self.pointer.drag = crate::app::Drag::TableHandle;
+        true
+    }
+
+    /// 更新表格行或列拖拽的落点指示线与目标下标。
+    pub(in crate::app) fn drag_table_handle(&mut self, x: f32, y: f32) {
+        let Some(mut drag) = self.preview.markdown.table_drag.take() else {
+            return;
+        };
+        if !self
+            .editor
+            .active()
+            .is_some_and(|doc| drag.matches(doc.id, doc.revision))
+        {
+            self.request_redraw();
+            return;
+        }
+        let hit = self
+            .hits
+            .markdown_tables
+            .iter()
+            .find(|t| t.block == drag.block);
+        drag.update(hit, x, y);
+        self.preview.markdown.table_drag = Some(drag);
+        self.request_redraw();
+    }
+
+    /// 松开鼠标完成表格手柄拖拽：未超过拖拽阈值时按常规点击弹出菜单，否则执行重排。
+    pub(in crate::app) fn finish_table_handle_drag(&mut self) {
+        let Some(drag) = self.preview.markdown.table_drag.take() else {
+            return;
+        };
+        if !self
+            .editor
+            .active()
+            .is_some_and(|doc| drag.matches(doc.id, doc.revision))
+        {
+            return;
+        }
+        if !drag.dragging {
+            self.open_markdown_link(drag.link_index);
+            return;
+        }
+        if drag.dest != drag.from {
+            let (row, col, op) = if drag.is_row {
+                (drag.from, 0, format!("move-row-to:{}", drag.dest))
+            } else {
+                (0, drag.from, format!("move-col-to:{}", drag.dest))
+            };
+            self.run_table_handle_op(drag.range, row, col, &op);
+        }
+        self.request_redraw();
+    }
+
+    /// 查找点 `(x, y)` 命中的表格列右边界分隔线：`(顶层块序号, 列序号)`。
+    pub(in crate::app) fn table_col_resize_at(&self, x: f32, y: f32) -> Option<(usize, usize)> {
+        self.hits
+            .markdown_tables
+            .iter()
+            .rev()
+            .find_map(|hit| col_resize_at(hit, x, y).map(|col| (hit.block, col)))
+    }
+
+    /// 判断当前文档的第 `block` 块表格是否已设置自定义列宽。
+    pub(in crate::app) fn table_has_custom_widths(&self, block: usize) -> bool {
+        let Some(doc) = self.editor.active().map(|d| d.id) else {
+            return false;
+        };
+        self.preview
+            .markdown
+            .table_col_widths
+            .get(&doc)
+            .is_some_and(|m| m.contains_key(&block))
+    }
+
+    /// 开始拖动第 `block` 块表格第 `col` 列的右边界以调整列宽。
+    pub(in crate::app) fn start_table_col_resize(
+        &mut self,
+        block: usize,
+        col: usize,
+        x: f32,
+    ) -> bool {
+        let Some(doc) = self.editor.active().map(|d| d.id) else {
+            return false;
+        };
+        let Some(hit) = self.hits.markdown_tables.iter().find(|t| t.block == block) else {
+            return false;
+        };
+        let Some(resize) = TableColResize::start(doc, hit, col, x) else {
+            return false;
+        };
+        self.preview.markdown.table_col_resize = Some(resize);
+        self.preview.markdown.table_hover = None;
+        self.request_redraw();
+        true
+    }
+
+    /// 拖动表格列边界更新列宽（不低于 [`momark_typeset::MIN_TABLE_COL_WIDTH`]），超宽时自动触发横向滚动。
+    pub(in crate::app) fn drag_table_col_resize(&mut self, x: f32) {
+        let Some(mut drag) = self.preview.markdown.table_col_resize.take() else {
+            return;
+        };
+        if drag.update(x) {
+            self.preview
+                .markdown
+                .table_col_widths
+                .entry(drag.doc)
+                .or_default()
+                .insert(drag.block, drag.widths.clone());
+            self.preview.markdown.table_widths_rev =
+                self.preview.markdown.table_widths_rev.wrapping_add(1);
+            self.request_redraw();
+        }
+        self.preview.markdown.table_col_resize = Some(drag);
+    }
+
+    /// 结束表格列宽拖拽。
+    pub(in crate::app) fn finish_table_col_resize(&mut self) {
+        if self.preview.markdown.table_col_resize.take().is_some() {
+            self.request_redraw();
+        }
+    }
+
+    /// 清除当前文档第 `block` 块表格的自定义列宽，使其恢复默认满宽度布局。
+    pub(in crate::app) fn reset_table_col_widths(&mut self, block: usize) -> bool {
+        let Some(doc) = self.editor.active().map(|d| d.id) else {
+            return false;
+        };
+        let removed = self
+            .preview
+            .markdown
+            .table_col_widths
+            .get_mut(&doc)
+            .is_some_and(|m| m.remove(&block).is_some());
+        if self
+            .preview
+            .markdown
+            .table_col_widths
+            .get(&doc)
+            .is_some_and(std::collections::HashMap::is_empty)
+        {
+            self.preview.markdown.table_col_widths.remove(&doc);
+        }
+        if let Some(laid) = self.preview.markdown.session.layout.as_mut() {
+            laid.set_hscroll((block, 0), 0.0);
+        }
+        if removed {
+            self.preview.markdown.table_widths_rev =
+                self.preview.markdown.table_widths_rev.wrapping_add(1);
+            self.request_redraw();
+        }
+        removed
+    }
+
+    /// 删除第 `block` 块表格后，清除其自定义列宽并将后续块序号前移一位。
+    pub(in crate::app) fn clear_or_shift_table_widths_on_delete(&mut self, block: usize) {
+        let Some(doc) = self.editor.active().map(|d| d.id) else {
+            return;
+        };
+        let mut changed = false;
+        if let Some(map) = self.preview.markdown.table_col_widths.get_mut(&doc) {
+            changed |= map.remove(&block).is_some();
+            let shifted: Vec<(usize, Vec<f32>)> = map
+                .keys()
+                .copied()
+                .filter(|&k| k > block)
+                .collect::<Vec<_>>()
+                .into_iter()
+                .filter_map(|k| map.remove(&k).map(|v| (k - 1, v)))
+                .collect();
+            if !shifted.is_empty() {
+                changed = true;
+                for (k, v) in shifted {
+                    map.insert(k, v);
+                }
+            }
+            if map.is_empty() {
+                self.preview.markdown.table_col_widths.remove(&doc);
+            }
+        }
+        if let Some(laid) = self.preview.markdown.session.layout.as_mut() {
+            laid.set_hscroll((block, 0), 0.0);
+        }
+        if changed {
+            self.preview.markdown.table_widths_rev =
+                self.preview.markdown.table_widths_rev.wrapping_add(1);
+            self.request_redraw();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use momark_preview::markdown::Align;
+
+    use super::*;
+    use crate::app::hits::TableHit;
+
+    fn sample_hit() -> TableHit {
+        TableHit {
+            block: 0,
+            range: 0..10,
+            rect: Rect::new(100.0, 50.0, 300.0, 120.0),
+            visible: Rect::new(100.0, 50.0, 300.0, 120.0),
+            cols: Arc::from([100.0, 100.0, 100.0]),
+            rows: Arc::from([40.0, 40.0, 40.0]),
+            aligns: Arc::from([Align::None, Align::None, Align::None]),
+        }
+    }
+
+    #[test]
+    fn col_resize_hits_interior_and_right_borders_below_top_band() {
+        let hit = sample_hit();
+        assert_eq!(col_resize_at(&hit, 200.0, 54.0), None);
+        assert_eq!(col_resize_at(&hit, 198.0, 80.0), Some(0));
+        assert_eq!(col_resize_at(&hit, 302.0, 90.0), Some(1));
+        assert_eq!(col_resize_at(&hit, 400.0, 100.0), Some(2));
+        assert_eq!(col_resize_at(&hit, 100.0, 100.0), None);
+    }
+
+    #[test]
+    fn col_resize_respects_visible_horizontal_clip() {
+        let mut hit = sample_hit();
+        hit.rect.x = -50.0;
+        hit.visible = Rect::new(100.0, 50.0, 150.0, 120.0);
+        assert_eq!(col_resize_at(&hit, 50.0, 80.0), None);
+        assert_eq!(col_resize_at(&hit, 150.0, 80.0), Some(1));
+        assert_eq!(col_resize_at(&hit, 250.0, 80.0), Some(2));
+    }
+}

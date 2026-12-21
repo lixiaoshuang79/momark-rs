@@ -1,0 +1,1373 @@
+//! 顶栏绘制：标签栏和新建标签按钮，由应用绘制标题栏时右端还有窗口按钮。
+
+use std::f32::consts::{FRAC_PI_2, PI};
+
+use momark_render::Stroke;
+
+use super::*;
+use crate::app::TabHit;
+
+/// 顶栏绘制：每个窗格自己的标签栏、新建标签按钮及工具按钮，窗口最右端还有窗口按钮。
+mod momark_tab;
+use momark_tab::draw_momark_tab;
+
+pub(in crate::view) fn draw_top_bar(app: &mut App, frame: &mut Frame<'_>) {
+    let draw = |app: &mut App, frame: &mut Frame<'_>| {
+        draw_tabs(app, frame);
+        draw_focus_mode_button(app, frame);
+        draw_preview_button(app, frame);
+        draw_browser_button(app, frame);
+    };
+    if app.focus_chrome_dimmed() {
+        frame.with_opacity(0.18, |frame| draw(app, frame));
+    } else {
+        draw(app, frame);
+    }
+}
+
+/// 绘制顶栏右端的窗口按钮（最小化、最大化或还原、关闭），由应用绘制标题栏时才有。
+///
+/// 和顶栏上其他按钮一样，悬停时铺浅色；关闭按钮悬停时铺错误色、图标换成白色，提示点击会
+/// 关掉窗口。终端面板在右边时按钮落在它的标签栏上。
+pub(in crate::view) fn draw_window_controls(app: &App, frame: &mut Frame<'_>) {
+    use crate::app::WindowControl;
+    #[cfg(target_arch = "wasm32")]
+    {
+        let lights = [0xFF5F57, 0xFEBC2E, 0x28C840];
+        let y = ISLAND_MARGIN + (TOP_BAR - 12.0) / 2.0;
+        for (i, color) in lights.into_iter().enumerate() {
+            let x = TRAFFIC_LIGHT_LEFT + i as f32 * 23.0 + 1.0;
+            let circle = Rect::new(x, y, 12.0, 12.0);
+            frame.rect_clipped(circle, Color::hex(color), 6.0, circle);
+        }
+    }
+    if app.layout.controls.w <= 0.0 {
+        return;
+    }
+    let p = &app.palette;
+    let window = app.layout.window;
+    for (button, control) in app.window_control_rects() {
+        let hovered = app.pointer.hover == Hover::WindowControl(control);
+        let close = control == WindowControl::Close;
+        let color = if close && hovered {
+            frame.rect_clipped(button, p.error, RADIUS_ROW, window);
+            p.text_on_accent
+        } else {
+            draw_button(frame, p, button, window, hovered, false);
+            if hovered { p.text } else { p.text_muted }
+        };
+        let at = center(button);
+        match control {
+            WindowControl::Minimize => icons::minimize(frame, at, 10.0, color, button),
+            WindowControl::Maximize => {
+                let restore = app.window_maximized();
+                icons::maximize(frame, at, 10.0, restore, color, button);
+            }
+            WindowControl::Close => icons::close(frame, at, 9.0, color, button),
+        }
+    }
+}
+
+/// 标签的宽度和上面显示的文本：文件名；同名文件的标签在名称后加上级目录名以区分。
+///
+/// 文本放不下时按标签宽度截短。
+struct TabLabel {
+    /// 标签的宽度（逻辑像素）。
+    width: f32,
+    /// 截短后的文件名。
+    name: String,
+    /// 截短后的上级目录名；仅在存在同名标签、且标签里放得下时有值。
+    folder: Option<String>,
+    /// 名称是否被截短。
+    elided: bool,
+}
+
+/// 标签中除文本以外的部分的宽度（逻辑像素）：左内边距 10、文件图标、间隔 7，文本后的间隔 6、
+/// 关闭按钮 16、右内边距 6。
+const TAB_CHROME: f32 = 10.0 + icons::FILE_WIDTH + 7.0 + 6.0 + 16.0 + 6.0;
+
+/// 上级目录名最多占文本区宽度的比例，文件名优先显示。
+const TAB_FOLDER_SHARE: f32 = 0.4;
+
+/// 上级目录名截短后的最小宽度（逻辑像素）；文件名之后剩下的不够该宽度时不显示目录名。
+const TAB_FOLDER_MIN: f32 = 24.0;
+
+pub(in crate::view) use crate::view::controls::list::TAB_FADE;
+
+/// 相邻标签之间竖线的高度（逻辑像素），在标签内垂直居中。
+const TAB_DIVIDER: f32 = 15.0;
+
+/// 标签顶边在顶栏内的下沉留白（逻辑像素）；当前标签底边贴齐顶栏下沿以接入编辑区。
+const TAB_TOP_INSET: f32 = 4.0;
+
+/// 连通型标签顶部的圆角半径（逻辑像素）。
+const TAB_TOP_RADIUS: f32 = 9.0;
+
+/// 连通型当前标签底部外翻反圆角半径（逻辑像素），与 `TAB_INSET` 对齐以避免首标签左侧溢出。
+const TAB_FLARE_RADIUS: f32 = 7.0;
+
+/// 计算每个标签的宽度和显示文本，顺序与文档列表一致。
+///
+/// 宽度贴合文本，介于 [`TAB_WIDTH_MIN`] 和 [`TAB_WIDTH_MAX`] 之间，取整到整像素，文本更长时
+/// 截短；用鼠标关闭标签后，移到关掉的位置上的标签暂用锁定的宽度（见 `TabBar::width_lock`）。
+fn tab_labels(app: &App, frame: &mut Frame<'_>) -> Vec<TabLabel> {
+    let docs = app.editor.tabs();
+    // 只有同名的标签需要标注上级目录：先数出各名字的标签数，名字唯一的标签不再与其余全部标签
+    // 逐一比较（每帧都要计算，标签多时是标签数的平方）。
+    let names: Vec<_> = docs.iter().map(|d| d.name()).collect();
+    let mut counts: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+    for name in &names {
+        *counts.entry(name.as_ref()).or_default() += 1;
+    }
+
+    docs.iter()
+        .enumerate()
+        .map(|(index, _)| {
+            let name: &str = &names[index];
+            let folder = (counts[name] > 1)
+                .then(|| tab_folder(docs, index))
+                .flatten();
+
+            let mut text = frame.measure(FontKind::Ui, app.fonts.ui, name);
+            if let Some(folder) = &folder {
+                text += 6.0 + frame.measure(FontKind::Ui, app.fonts.ui_small, folder);
+            }
+            let width = match app.tabs.width_lock {
+                Some((locked, width)) if locked == index => width,
+                _ => ((f64::from(TAB_CHROME) + f64::from(text)).ceil() as f32)
+                    .clamp(TAB_WIDTH_MIN, TAB_WIDTH_MAX),
+            };
+            let room = width - TAB_CHROME;
+
+            let Some(folder) = folder else {
+                let shown = ellipsize(frame, name, app.fonts.ui, room).into_owned();
+                return TabLabel {
+                    width,
+                    elided: shown != name,
+                    name: shown,
+                    folder: None,
+                };
+            };
+
+            // 目录名最多占文本区的 `TAB_FOLDER_SHARE`，剩下的给文件名；文件名截短后若有余量，
+            // 目录名用满余量。
+            let folder_w = frame
+                .measure(FontKind::Ui, app.fonts.ui_small, &folder)
+                .min(room * TAB_FOLDER_SHARE);
+            let shown = ellipsize(frame, name, app.fonts.ui, room - 6.0 - folder_w).into_owned();
+            let left = room - 6.0 - frame.measure(FontKind::Ui, app.fonts.ui, &shown);
+            // 放得下完整目录名时直接显示（`src`、`api` 等短名比 `TAB_FOLDER_MIN` 还窄）；
+            // 须截短时至少保留 `TAB_FOLDER_MIN`。
+            let full = frame.measure(FontKind::Ui, app.fonts.ui_small, &folder);
+            let folder = (left >= full.min(TAB_FOLDER_MIN))
+                .then(|| ellipsize(frame, &folder, app.fonts.ui_small, left).into_owned());
+            TabLabel {
+                width,
+                elided: shown != name,
+                name: shown,
+                folder,
+            }
+        })
+        .collect()
+}
+
+/// 标签放不下时，新建按钮和最右端「⌄」之间的间距（逻辑像素）。
+const TAB_LIST_GAP: f32 = 2.0;
+
+/// 绘制标签栏：墨记写作工作区下走 [`draw_momark_tabs`]，兼容测试模式保留 Momark 连通活页样式。
+fn draw_tabs(app: &mut App, frame: &mut Frame<'_>) {
+    if app.writing_workspace() {
+        draw_momark_tabs(app, frame);
+        return;
+    }
+    let p = &{ app.palette };
+    let area = app.layout.tabs;
+    let top = area.y + TAB_TOP_INSET;
+    let tab_h = (area.h - TAB_TOP_INSET).max(0.0);
+    let button_y = top + (tab_h - BUTTON) / 2.0;
+
+    app.note_opened_tabs();
+    let has_tabs = !app.editor.tabs().is_empty();
+    let strip_bg = if has_tabs {
+        let bg = p.tab_strip_bg();
+        frame.rect(app.layout.top_bar, bg);
+        bg
+    } else {
+        p.editor_bg
+    };
+
+    let mut labels = tab_labels(app, frame);
+    // 刚打开的标签按长出来的程度算宽度：右边的标签、新建按钮跟着逐步让开
+    // （`App::note_opened_tabs`）。
+    let grow: Vec<f32> = app
+        .editor
+        .tabs()
+        .iter()
+        .map(|d| app.tab_grow(d.id))
+        .collect();
+    for (label, &g) in labels.iter_mut().zip(&grow) {
+        if g < 1.0 {
+            label.width *= g;
+        }
+    }
+    // 第 `i` 个标签的左边缘相对第一个标签的偏移；最后一项是全部标签排开的总宽度。
+    let offsets: Vec<f32> = std::iter::once(0.0)
+        .chain(labels.iter().scan(0.0, |x, l| {
+            *x += l.width + TAB_GAP;
+            Some(*x)
+        }))
+        .collect();
+    let content = offsets[labels.len()];
+    let overflow = content + BUTTON > area.w;
+    // 放不下时最右端显示「⌄」，点击后列出全部标签，使滚出可见范围的标签也能直接切换；
+    // 新建按钮位于其左侧。
+    let list = overflow.then(|| Rect::new(area.right() - BUTTON, button_y, BUTTON, BUTTON));
+    let view = match list {
+        Some(list) => Rect::new(
+            area.x,
+            area.y,
+            (list.x - TAB_LIST_GAP - BUTTON - 6.0 - area.x).max(0.0),
+            area.h,
+        ),
+        None => area,
+    };
+    // 新建按钮跟着最后一个标签走：关掉一个标签、右边的还在滑回来时，它和最后一个标签一起滑，
+    // 不先跳到终点压在还没滑到的标签上；关掉的是最后一个时，跟着它收窄的右边往回走。
+    let trailing = {
+        let last = app
+            .editor
+            .tabs()
+            .last()
+            .map_or(0.0, |d| app.tab_slide(d.id));
+        let ghosts = app.tabs.closing.iter().map(|g| {
+            let shrink = g.width * (1.0 - g.clock.progress());
+            g.left + shrink + TAB_GAP - content
+        });
+        ghosts.fold(last, f32::max).max(0.0)
+    };
+    let new_tab = if overflow {
+        Rect::new(view.right() + 6.0, button_y, BUTTON, BUTTON)
+    } else {
+        Rect::new(area.x + content + trailing, button_y, BUTTON, BUTTON)
+    };
+
+    let tabs = &mut app.tabs;
+    tabs.view = view;
+    tabs.new_tab = new_tab;
+    tabs.list = list;
+    tabs.content = content;
+
+    // 当前标签改变后，将该标签滚动到可见范围内，并在两侧留出渐隐区域的宽度。刚打开的标签在
+    // 展开期间逐帧跟随其右边缘，展开完成后才记为已滚入，否则只有展开之初的窄条位于可见范围内。
+    if let Some(active) = app.editor.active {
+        let id = app.editor.documents[active].id;
+
+        if tabs.revealed != Some(id) {
+            let start = offsets[active];
+            let end = start + labels[active].width;
+            let margin = if overflow { TAB_FADE } else { 0.0 };
+
+            if start - margin < tabs.scroll {
+                tabs.scroll = start - margin;
+            } else if end + margin > tabs.scroll + view.w {
+                tabs.scroll = end + margin - view.w;
+            }
+
+            if grow[active] >= 1.0 {
+                tabs.revealed = Some(id);
+            }
+        }
+    }
+
+    tabs.scroll = tabs.scroll.clamp(0.0, tabs.max_scroll());
+    tabs.widths.clear();
+    tabs.widths.extend(labels.iter().map(|l| l.width));
+    // 绘制时滚动位置取整到物理像素：触控板滚动产生小数位移，文字按不同的亚像素位置光栅化时
+    // 会逐帧变化，表现为闪烁和模糊。
+    let scroll = (tabs.scroll * frame.scale()).round() / frame.scale();
+    let max_scroll = app.tabs.max_scroll();
+    let dragged = app.dragged_tab();
+    // 每帧重新生成命中区域，并复用上一帧的 `hits` 内存。
+    let mut hits = std::mem::take(&mut app.hits.tabs);
+    hits.clear();
+    let mut x = view.x - scroll;
+    let mut lifted = None;
+    let mut active_draw = None;
+    let left_pad = if scroll > 0.0 { 0.0 } else { TAB_FLARE_RADIUS };
+    let right_pad = if max_scroll - scroll > 0.0 {
+        0.0
+    } else {
+        TAB_FLARE_RADIUS
+    };
+    let flare_clip = Rect::new(
+        view.x - left_pad,
+        view.y,
+        view.w + left_pad + right_pad,
+        view.h,
+    )
+    .intersect(app.layout.top_bar);
+    // 当前、悬停和拖动中的标签有自己的底色，两侧不绘制竖线；拖动中的标签离开了原位，原位两侧的
+    // 竖线也不绘制。
+    let hovered = match app.pointer.hover {
+        Hover::Tab(index, _) => Some(index),
+        _ => None,
+    };
+    let plain = |index: usize| {
+        Some(index) != app.editor.active
+            && Some(index) != hovered
+            && dragged.is_none_or(|(id, _)| id != app.editor.documents[index].id)
+    };
+
+    // 刚关闭的标签先绘制：内容在原宽度内淡出，宽度在淡出结束后才收起，收起途中不显示内容。
+    for ghost in &app.tabs.closing {
+        let opacity = ghost.fade.fade_out();
+        if opacity <= 0.0 {
+            continue;
+        }
+        let tab = Rect::new(view.x - scroll + ghost.left, top, ghost.width, tab_h);
+        let clip = tab.intersect(view);
+        frame.with_opacity(opacity, |frame| {
+            if ghost.active {
+                let full = Rect::new(tab.x, tab.y, ghost.width, tab.h);
+                draw_connected_tab_fill(
+                    frame,
+                    full,
+                    p.editor_bg,
+                    p.chrome_border(),
+                    clip,
+                    flare_clip,
+                );
+            }
+            let icon = (tab.x + 10.0, icon_center_y(app, tab, app.fonts.ui));
+            let text_x = draw_file_icon(frame, p, icon, &ghost.icon, clip) + 7.0;
+            let color = if ghost.active { p.text } else { p.text_muted };
+            ui_text(frame, app, text_x, tab, &ghost.name, color, clip);
+        });
+    }
+
+    for (index, (doc, label)) in app.editor.tabs().iter().zip(&labels).enumerate() {
+        let slot = x;
+        x += label.width + TAB_GAP;
+
+        // 被拖动的标签跟随鼠标，最后绘制，压在其他标签之上；其他标签刚让位时仍在滑动动画中。
+        let left = match dragged {
+            Some((id, left)) if id == doc.id => {
+                lifted = Some((index, view.x - scroll + left));
+                continue;
+            }
+            _ => slot + app.tab_slide(doc.id),
+        };
+        let tab = Rect::new(left, top, label.width, tab_h);
+        if tab.right() < view.x || tab.x > view.right() {
+            continue;
+        }
+
+        // 竖线跟随右侧标签绘制在其左边的间距正中，让位动画中随标签一起滑动。
+        if index > 0 && plain(index) && plain(index - 1) {
+            let line = Rect::new(
+                left - TAB_GAP / 2.0 - 0.5,
+                top + (tab_h - TAB_DIVIDER) / 2.0,
+                1.0,
+                TAB_DIVIDER,
+            );
+            frame.rect_clipped(line, p.tab_strip_divider(), 0.0, view);
+        }
+
+        if Some(index) == app.editor.active {
+            active_draw = Some((index, tab, grow[index]));
+            continue;
+        }
+
+        let g = grow[index];
+        if g < 1.0 {
+            let clip = Rect::new(tab.x, view.y, tab.w, view.h).intersect(view);
+            let full = Rect::new(tab.x, tab.y, tab.w / g.max(0.01), tab.h);
+            frame.with_opacity(reveal(g), |frame| {
+                let mut hit = draw_tab(app, frame, index, full, label, clip, clip);
+                hit.tab = tab;
+                hits.push(hit);
+            });
+            continue;
+        }
+        hits.push(draw_tab(app, frame, index, tab, label, view, flare_clip));
+    }
+
+    if !overflow && !labels.is_empty() && plain(labels.len() - 1) {
+        let trailing_div_x = view.x - scroll + content + trailing - TAB_GAP / 2.0 - 0.5;
+        frame.rect_clipped(
+            Rect::new(
+                trailing_div_x,
+                top + (tab_h - TAB_DIVIDER) / 2.0,
+                1.0,
+                TAB_DIVIDER,
+            ),
+            p.tab_strip_divider(),
+            0.0,
+            area,
+        );
+    }
+
+    if let Some((index, tab, g)) = active_draw {
+        let label = &labels[index];
+        if g < 1.0 {
+            let clip = Rect::new(tab.x, view.y, tab.w, view.h).intersect(view);
+            let full = Rect::new(tab.x, tab.y, tab.w / g.max(0.01), tab.h);
+            frame.with_opacity(reveal(g), |frame| {
+                let mut hit = draw_tab(app, frame, index, full, label, clip, clip);
+                hit.tab = tab;
+                hits.push(hit);
+            });
+        } else {
+            hits.push(draw_tab(app, frame, index, tab, label, view, flare_clip));
+        }
+    }
+
+    hits.sort_by_key(|h| h.index);
+
+    if let Some((index, left)) = lifted {
+        let tab = Rect::new(left, top, labels[index].width, tab_h);
+        hits.push(draw_tab(
+            app,
+            frame,
+            index,
+            tab,
+            &labels[index],
+            view,
+            flare_clip,
+        ));
+    }
+
+    let fade_h = Rect::new(view.x, area.y, TAB_FADE, area.h);
+
+    // 渐隐的强度随离两端的距离在 `TAB_FADE` 内线性变化，滚到两端附近时不突然出现或消失。
+    let left = (scroll / TAB_FADE).min(1.0);
+    if left > 0.0 {
+        frame.with_opacity(left, |frame| fade(frame, fade_h, strip_bg, true));
+    }
+
+    let rest = ((max_scroll - scroll) / TAB_FADE).min(1.0);
+    if rest > 0.0 {
+        let right = Rect::new(view.right() - TAB_FADE, area.y, TAB_FADE, area.h);
+        frame.with_opacity(rest, |frame| fade(frame, right, strip_bg, false));
+    }
+
+    draw_button(
+        frame,
+        p,
+        new_tab,
+        area,
+        app.pointer.hover == Hover::NewTab,
+        false,
+    );
+    icons::plus(frame, center(new_tab), 9.0, p.text_muted, area);
+    if let Some(list) = list {
+        // 菜单打开时按钮显示为按下状态。
+        let open = app.overlays.menu_button == Some(MenuButton::TabList);
+        let hovered = app.pointer.hover == Hover::TabList;
+        draw_button(frame, p, list, area, hovered, open);
+        let color = if hovered || open {
+            p.text
+        } else {
+            p.text_muted
+        };
+        icons::chevron(
+            frame,
+            center(list),
+            8.0,
+            icons::Direction::Down,
+            color,
+            area,
+        );
+    }
+    app.hits.tabs = hits;
+}
+
+/// 墨记标签单标签高度（规范 2.3：40px 栏高内底部贴齐 36px）。
+const MOMARK_TAB_H: f32 = 36.0;
+/// 墨记标签左右对称内边距（规范 2.3：22px，右侧承载 18×18 悬停关闭按钮）。
+const MOMARK_TAB_PAD_X: f32 = 22.0;
+/// 墨记标签间距（规范 2.3：2px）。
+const MOMARK_TAB_GAP: f32 = 2.0;
+/// 墨记标签最小/最大宽度（规范 2.3：max-width 420px）。
+const MOMARK_TAB_MIN_W: f32 = 64.0;
+const MOMARK_TAB_MAX_W: f32 = 420.0;
+/// 墨记标签活动/非活动字号（规范 1.3 & 2.3：16.0px / 14.67px）。
+const MOMARK_TAB_ACTIVE_FONT: f32 = 16.0;
+const MOMARK_TAB_INACTIVE_FONT: f32 = 14.67;
+/// 墨记标签新建按钮尺寸与左边距（规范 2.3：26×26px，margin-left 3px）。
+const MOMARK_NEW_TAB_BTN: f32 = 26.0;
+const MOMARK_NEW_TAB_GAP: f32 = 3.0;
+/// 墨记标签关闭按钮尺寸与右边距（规范 2.3：18×18px，right 3px）。
+const MOMARK_CLOSE_BTN: f32 = 18.0;
+const MOMARK_CLOSE_RIGHT: f32 = 3.0;
+/// 墨记标签底部墨蓝滑轨高度（规范 2.3：2px，过渡时长取 `UiMotion::tab_indicator`）。
+const MOMARK_IND_H: f32 = 2.0;
+
+/// 墨记标签测宽结果：按活动态 16px 字号预测量，避免切换活动标签时相邻标签抖动。
+struct MomarkTabLabel {
+    width: f32,
+    name: String,
+    folder: Option<String>,
+    elided: bool,
+    /// 文件名在当前字号下的实测宽度（供底部 2px 墨蓝滑轨精准对齐 `.tn` 盒子）。
+    active_name_w: f32,
+}
+
+/// 1.x `.tname` 的字重 600（当前与非当前标签相同）。
+const MOMARK_TAB_FAUX: Faux = Faux {
+    bold: false,
+    italic: false,
+    weight: Some(600),
+};
+
+fn momark_tab_labels(app: &App, frame: &mut Frame<'_>) -> Vec<MomarkTabLabel> {
+    let docs = app.editor.tabs();
+    let names: Vec<_> = docs.iter().map(|d| d.name()).collect();
+    let mut counts: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+    for name in &names {
+        *counts.entry(name.as_ref()).or_default() += 1;
+    }
+    let scale = app.fonts.ui / crate::theme::UI_FONT;
+    let measure_size = MOMARK_TAB_ACTIVE_FONT * scale;
+    let folder_size = app.fonts.ui_small;
+
+    docs.iter()
+        .enumerate()
+        .map(|(index, doc)| {
+            let name: &str = &names[index];
+            let folder = (counts[name] > 1)
+                .then(|| tab_folder(docs, index))
+                .flatten();
+            let dirty_room = if doc.is_dirty() { 13.0 } else { 0.0 };
+            let mut text_w = frame.measure_faux(FontKind::Ui, MOMARK_TAB_FAUX, measure_size, name);
+            if let Some(folder) = &folder {
+                text_w += 6.0 + frame.measure(FontKind::Ui, folder_size, folder);
+            }
+            let width = match app.tabs.width_lock {
+                Some((locked, width)) if locked == index => width,
+                _ => {
+                    ((f64::from(MOMARK_TAB_PAD_X * 2.0) + f64::from(text_w) + f64::from(dirty_room))
+                        .ceil() as f32)
+                        .clamp(MOMARK_TAB_MIN_W, MOMARK_TAB_MAX_W)
+                }
+            };
+            let room = (width - MOMARK_TAB_PAD_X * 2.0 - dirty_room).max(0.0);
+
+            let Some(folder) = folder else {
+                let shown = ellipsize(frame, name, measure_size, room).into_owned();
+                let active_name_w =
+                    frame.measure_faux(FontKind::Ui, MOMARK_TAB_FAUX, measure_size, &shown);
+                return MomarkTabLabel {
+                    width,
+                    elided: shown != name,
+                    name: shown,
+                    folder: None,
+                    active_name_w,
+                };
+            };
+
+            let folder_w = frame
+                .measure(FontKind::Ui, folder_size, &folder)
+                .min(room * TAB_FOLDER_SHARE);
+            let shown =
+                ellipsize(frame, name, measure_size, (room - 6.0 - folder_w).max(0.0)).into_owned();
+            let active_name_w =
+                frame.measure_faux(FontKind::Ui, MOMARK_TAB_FAUX, measure_size, &shown);
+            let left = (room - 6.0 - active_name_w).max(0.0);
+            let full = frame.measure(FontKind::Ui, folder_size, &folder);
+            let folder = (left >= full.min(TAB_FOLDER_MIN))
+                .then(|| ellipsize(frame, &folder, folder_size, left).into_owned());
+            MomarkTabLabel {
+                width,
+                elided: shown != name,
+                name: shown,
+                folder,
+                active_name_w,
+            }
+        })
+        .collect()
+}
+
+/// 墨记标签栏绘制（规范 2.3）：
+/// - 背景 `--bg`，无底边框、无标签间竖线、无文件图标；
+/// - 单标签高 36px，左右对称 22px 内边距，间距 2px，最大宽 420px；
+/// - 当前标签实底 `--surface-2` + 顶部圆角 8px + 16px 半粗正文 + 底部 2px 墨蓝滑轨（300ms 滑动+缩宽）；
+/// - 悬停才显 18×18 圆形关闭按钮（单标签静默隐藏）与 26×26 `+` 新建按钮。
+fn draw_momark_tabs(app: &mut App, frame: &mut Frame<'_>) {
+    let t = app.ui_tokens;
+    let p = &{ app.palette };
+    let area = app.layout.tabs;
+    let tab_h = MOMARK_TAB_H.min(area.h);
+    let top = area.bottom() - tab_h;
+    let btn_y = top + (tab_h - MOMARK_NEW_TAB_BTN) / 2.0;
+
+    app.note_opened_tabs();
+    let strip_bg = t.colors.bg;
+    frame.rect(app.layout.top_bar, strip_bg);
+
+    let mut labels = momark_tab_labels(app, frame);
+    let grow: Vec<f32> = app
+        .editor
+        .tabs()
+        .iter()
+        .map(|d| app.tab_grow(d.id))
+        .collect();
+    for (label, &g) in labels.iter_mut().zip(&grow) {
+        if g < 1.0 {
+            label.width *= g;
+        }
+    }
+
+    let offsets: Vec<f32> = std::iter::once(0.0)
+        .chain(labels.iter().scan(0.0, |x, l| {
+            *x += l.width + MOMARK_TAB_GAP;
+            Some(*x)
+        }))
+        .collect();
+    let content = if labels.is_empty() {
+        0.0
+    } else {
+        (offsets[labels.len()] - MOMARK_TAB_GAP).max(0.0)
+    };
+    let overflow = content + MOMARK_NEW_TAB_GAP + MOMARK_NEW_TAB_BTN > area.w;
+    let list = overflow.then(|| {
+        Rect::new(
+            area.right() - MOMARK_NEW_TAB_BTN,
+            btn_y,
+            MOMARK_NEW_TAB_BTN,
+            MOMARK_NEW_TAB_BTN,
+        )
+    });
+    let view = match list {
+        Some(list) => Rect::new(
+            area.x,
+            area.y,
+            (list.x - TAB_LIST_GAP - MOMARK_NEW_TAB_BTN - 6.0 - area.x).max(0.0),
+            area.h,
+        ),
+        None => area,
+    };
+
+    let trailing = {
+        let last = app
+            .editor
+            .tabs()
+            .last()
+            .map_or(0.0, |d| app.tab_slide(d.id));
+        let ghosts = app.tabs.closing.iter().map(|g| {
+            let shrink = g.width * (1.0 - g.clock.progress());
+            g.left + shrink + MOMARK_TAB_GAP - content
+        });
+        ghosts.fold(last, f32::max).max(0.0)
+    };
+    let new_tab = if overflow {
+        Rect::new(
+            view.right() + 6.0,
+            btn_y,
+            MOMARK_NEW_TAB_BTN,
+            MOMARK_NEW_TAB_BTN,
+        )
+    } else {
+        Rect::new(
+            area.x
+                + content
+                + trailing
+                + if labels.is_empty() {
+                    0.0
+                } else {
+                    MOMARK_NEW_TAB_GAP
+                },
+            btn_y,
+            MOMARK_NEW_TAB_BTN,
+            MOMARK_NEW_TAB_BTN,
+        )
+    };
+
+    let tabs = &mut app.tabs;
+    tabs.view = view;
+    tabs.new_tab = new_tab;
+    tabs.list = list;
+    tabs.content = content;
+
+    if let Some(active) = app.editor.active {
+        let id = app.editor.documents[active].id;
+        if tabs.revealed != Some(id) {
+            let start = offsets[active];
+            let end = start + labels[active].width;
+            let margin = if overflow { TAB_FADE } else { 0.0 };
+
+            if start - margin < tabs.scroll {
+                tabs.scroll = start - margin;
+            } else if end + margin > tabs.scroll + view.w {
+                tabs.scroll = end + margin - view.w;
+            }
+
+            if grow[active] >= 1.0 {
+                tabs.revealed = Some(id);
+            }
+        }
+    }
+
+    tabs.scroll = tabs.scroll.clamp(0.0, tabs.max_scroll());
+    tabs.widths.clear();
+    tabs.widths.extend(labels.iter().map(|l| l.width));
+
+    let scroll = (tabs.scroll * frame.scale()).round() / frame.scale();
+    let max_scroll = app.tabs.max_scroll();
+    let dragged = app.dragged_tab();
+    let multi_tab = app.editor.tabs().len() > 1;
+    let mut hits = std::mem::take(&mut app.hits.tabs);
+    hits.clear();
+    let mut x = view.x - scroll;
+    let mut lifted = None;
+    let mut active_draw = None;
+    let mut active_indicator_target: Option<(momark_editor::DocumentId, f32, f32)> = None;
+
+    // 刚关闭的标签淡出幽灵
+    for ghost in &app.tabs.closing {
+        let opacity = ghost.fade.fade_out();
+        if opacity <= 0.0 {
+            continue;
+        }
+        let tab = Rect::new(view.x - scroll + ghost.left, top, ghost.width, tab_h);
+        let clip = tab.intersect(view);
+        let scale = app.fonts.ui / crate::theme::UI_FONT;
+        let size = if ghost.active {
+            MOMARK_TAB_ACTIVE_FONT * scale
+        } else {
+            MOMARK_TAB_INACTIVE_FONT * scale
+        };
+        frame.with_opacity(opacity, |frame| {
+            if ghost.active {
+                frame.rect_corners(
+                    tab,
+                    t.colors.surface_2,
+                    [t.radii.tab, t.radii.tab, 0.0, 0.0],
+                    clip,
+                );
+            }
+            let color = if ghost.active {
+                t.colors.ink
+            } else {
+                t.colors.muted
+            };
+            label(
+                frame,
+                app,
+                size,
+                (tab.x + MOMARK_TAB_PAD_X, tab),
+                &ghost.name,
+                color,
+                clip,
+            );
+        });
+    }
+
+    for (index, (doc, label_info)) in app.editor.tabs().iter().zip(&labels).enumerate() {
+        let slot = x;
+        x += label_info.width + MOMARK_TAB_GAP;
+
+        let left = match dragged {
+            Some((id, left)) if id == doc.id => {
+                lifted = Some((index, view.x - scroll + left));
+                continue;
+            }
+            _ => slot + app.tab_slide(doc.id),
+        };
+        let tab = Rect::new(left, top, label_info.width, tab_h);
+        if tab.right() < view.x || tab.x > view.right() {
+            if Some(index) == app.editor.active {
+                let rel_x = (left - (view.x - scroll)) + MOMARK_TAB_PAD_X;
+                active_indicator_target = Some((doc.id, rel_x, label_info.active_name_w));
+            }
+            continue;
+        }
+
+        if Some(index) == app.editor.active {
+            active_draw = Some((index, tab, grow[index]));
+            continue;
+        }
+
+        let g = grow[index];
+        if g < 1.0 {
+            let clip = Rect::new(tab.x, view.y, tab.w, view.h).intersect(view);
+            let full = Rect::new(tab.x, tab.y, tab.w / g.max(0.01), tab.h);
+            frame.with_opacity(reveal(g), |frame| {
+                let (mut hit, _) =
+                    draw_momark_tab(app, frame, index, full, label_info, multi_tab, clip);
+                hit.tab = tab;
+                hits.push(hit);
+            });
+            continue;
+        }
+        let (hit, _) = draw_momark_tab(app, frame, index, tab, label_info, multi_tab, view);
+        hits.push(hit);
+    }
+
+    if let Some((index, tab, g)) = active_draw {
+        let label_info = &labels[index];
+        let doc_id = app.editor.documents[index].id;
+        let (hit, text_box) = if g < 1.0 {
+            let clip = Rect::new(tab.x, view.y, tab.w, view.h).intersect(view);
+            let full = Rect::new(tab.x, tab.y, tab.w / g.max(0.01), tab.h);
+            let mut result = None;
+            frame.with_opacity(reveal(g), |frame| {
+                let (mut hit, tb) =
+                    draw_momark_tab(app, frame, index, full, label_info, multi_tab, clip);
+                hit.tab = tab;
+                result = Some((hit, tb));
+            });
+            result.expect("active tab drawn")
+        } else {
+            draw_momark_tab(app, frame, index, tab, label_info, multi_tab, view)
+        };
+        hits.push(hit);
+        active_indicator_target = Some((doc_id, text_box.0 - (view.x - scroll), text_box.1));
+    }
+
+    hits.sort_by_key(|h| h.index);
+
+    if let Some((index, left)) = lifted {
+        let tab = Rect::new(left, top, labels[index].width, tab_h);
+        let (hit, text_box) =
+            draw_momark_tab(app, frame, index, tab, &labels[index], multi_tab, view);
+        hits.push(hit);
+        if Some(index) == app.editor.active {
+            let doc_id = app.editor.documents[index].id;
+            active_indicator_target = Some((doc_id, text_box.0 - (view.x - scroll), text_box.1));
+        }
+    }
+
+    // 2px 墨蓝底部滑轨（`.tab-ind`）：精准对齐活动标签 `.tn` 文件名盒子；切换标签时 300ms 滑动+缩宽。
+    if let Some((doc_id, target_x, target_w)) = active_indicator_target {
+        let prev_doc = app.tabs.indicator_doc;
+        if prev_doc != Some(doc_id) {
+            if let Some((from_x, from_w)) = app.tabs.indicator_rect {
+                let duration = t.motion.tab_indicator;
+                if let Some(clock) = app.clock(duration) {
+                    app.tabs.indicator_motion = Some((from_x, from_w, target_x, target_w, clock));
+                }
+                if let Some(clock) = app.clock(duration) {
+                    app.tabs.active_transition = Some((doc_id, prev_doc, clock));
+                }
+            }
+            app.tabs.indicator_doc = Some(doc_id);
+        }
+
+        let (ix, iw) = if let Some((fx, fw, _, _, clock)) = app.tabs.indicator_motion {
+            let k = clock.progress_with(t.motion.ease_tab_indicator);
+            (fx + (target_x - fx) * k, fw + (target_w - fw) * k)
+        } else {
+            (target_x, target_w)
+        };
+        app.tabs.indicator_rect = Some((ix, iw));
+
+        if iw > 0.5 && !app.panes.drawing_background {
+            let ind = Rect::new(
+                view.x - scroll + ix,
+                top + tab_h - MOMARK_IND_H,
+                iw,
+                MOMARK_IND_H,
+            );
+            frame.rect_clipped(ind, t.colors.accent, MOMARK_IND_H * 0.5, view);
+        }
+    } else {
+        app.tabs.indicator_doc = None;
+        app.tabs.indicator_rect = None;
+        app.tabs.indicator_motion = None;
+    }
+
+    // 溢出左右 24px 渐隐（使用 `--bg` 底色）
+    let fade_h = Rect::new(view.x, area.y, TAB_FADE, area.h);
+    let left_fade = (scroll / TAB_FADE).min(1.0);
+    if left_fade > 0.0 {
+        frame.with_opacity(left_fade, |frame| fade(frame, fade_h, strip_bg, true));
+    }
+    let rest_fade = ((max_scroll - scroll) / TAB_FADE).min(1.0);
+    if rest_fade > 0.0 {
+        let right = Rect::new(view.right() - TAB_FADE, area.y, TAB_FADE, area.h);
+        frame.with_opacity(rest_fade, |frame| fade(frame, right, strip_bg, false));
+    }
+
+    // `+` 新建标签按钮：始终保留命中区域，规范 2.3 仅在鼠标悬停标签栏（或按钮本身）时显现。
+    let (mx, my) = app.mouse();
+    let new_tab_hovered = app.pointer.hover == Hover::NewTab;
+    let show_new_tab = new_tab_hovered || app.layout.top_bar.contains(mx, my);
+    // 1.x `.tab-new`：透明度 0.16s、底色与颜色 0.15s `ease`。
+    let tweens = &app.motion.tweens;
+    let ease = crate::theme::CubicBezier::EASE;
+    let key = |part: &str| crate::app::animation::tween::key("tab-new", part);
+    let shown = tweens.value(
+        key("op"),
+        if show_new_tab { 1.0 } else { 0.0 },
+        std::time::Duration::from_millis(160),
+        ease,
+    );
+    if shown > 0.0 && new_tab.w > 0.0 && new_tab.right() <= area.right() + 1.0 {
+        let d = std::time::Duration::from_millis(150);
+        let fill = if new_tab_hovered {
+            t.colors.hover
+        } else {
+            t.colors.hover.alpha(0.0)
+        };
+        let fill = tweens.color(key("bg"), fill, d, ease);
+        let icon_color = if new_tab_hovered {
+            t.colors.ink
+        } else {
+            t.colors.muted
+        };
+        let icon_color = tweens.color(key("fg"), icon_color, d, ease);
+        frame.with_opacity(shown, |frame| {
+            if fill.a > 0.0 {
+                frame.rect_clipped(new_tab, fill, t.radii.menu_item, area);
+            }
+            icons::plus(frame, center(new_tab), 9.0, icon_color, area);
+        });
+    }
+
+    if let Some(list) = list {
+        let open = app.overlays.menu_button == Some(MenuButton::TabList);
+        let hovered = app.pointer.hover == Hover::TabList;
+        if open {
+            frame.rect_clipped(list, t.colors.accent_soft, t.radii.menu_item, area);
+        } else if hovered {
+            frame.rect_clipped(list, t.colors.hover, t.radii.menu_item, area);
+        }
+        let color = if open {
+            t.colors.accent
+        } else if hovered {
+            t.colors.ink
+        } else {
+            t.colors.muted
+        };
+        icons::chevron(
+            frame,
+            center(list),
+            8.0,
+            icons::Direction::Down,
+            color,
+            area,
+        );
+    }
+
+    let _ = p;
+    app.hits.tabs = hits;
+}
+
+/// 绘制顶栏右端的终端面板开关按钮（`Layout::terminal_button`）：开启终端模块时显示，
+/// 开关模块时随按钮宽度淡入淡出；面板收着且后台有命令结束时右上角显示圆点。
+pub(in crate::view) fn draw_terminal_button(app: &App, frame: &mut Frame<'_>) {
+    let button = app.layout.terminal_button;
+    if button.w <= 0.0 {
+        return;
+    }
+    let p = &app.palette;
+    let enabled = app.terminal_enabled();
+    let opacity = app.motion.module_fx.terminal.opacity(enabled);
+    let dim = if app.focus_chrome_dimmed() { 0.18 } else { 1.0 };
+    let open = app.terminal.open;
+    let hovered = enabled && app.pointer.hover == Hover::TerminalButton;
+    let pressed = enabled && open;
+    frame.with_opacity(opacity * dim, |frame| {
+        draw_button(frame, p, button, app.layout.window, hovered, pressed);
+        let color = if open || hovered {
+            p.text
+        } else {
+            p.text_muted
+        };
+        let clip = button.intersect(app.layout.window);
+        icons::terminal(frame, center(button), color, clip);
+        let unseen = app.terminal.tabs.iter().filter_map(|t| t.unseen);
+        if !open && let Some(failed) = unseen.reduce(|a, b| a || b) {
+            let dot = if failed { p.error } else { p.accent };
+            let at = Rect::new(button.right() - 7.0, button.y + 3.0, 5.0, 5.0);
+            frame.rect_clipped(at, dot, 2.5, clip);
+        }
+    });
+}
+
+/// 绘制顶栏右端的常驻设置入口按钮（`Layout::settings_button`）。
+///
+/// 墨记外壳下默认静默隐藏（对齐 1.x 干净顶栏，设置由 `⌘,` 与系统菜单进入），
+/// 仅在悬停或设置浮层打开时显现，同时保留命中区与快捷键可达性。
+pub(in crate::view) fn draw_settings_button(app: &App, frame: &mut Frame<'_>) {
+    let button = app.layout.settings_button;
+    if button.w <= 0.0 {
+        return;
+    }
+    let hovered = app.pointer.hover == Hover::SettingsButton;
+    let pressed = app.settings.open;
+    if app.writing_workspace() && !hovered && !pressed {
+        return;
+    }
+    let p = &app.palette;
+    let dim = if app.focus_chrome_dimmed() { 0.18 } else { 1.0 };
+    frame.with_opacity(dim, |frame| {
+        draw_button(frame, p, button, app.layout.window, hovered, pressed);
+        let color = if pressed || hovered {
+            p.text
+        } else {
+            p.text_muted
+        };
+        let clip = button.intersect(app.layout.window);
+        icons::gear(frame, center(button), color, clip);
+    });
+}
+
+/// 绘制顶栏右端（设置与终端按钮左侧）的 Markdown 专注模式切换按钮（`Layout::focus_mode_button`）。
+///
+/// 墨记外壳下静息态不绘制眼睛图标（对齐 1.x 顶栏），仅在悬停或已进入专注模式时显现。
+fn draw_focus_mode_button(app: &mut App, frame: &mut Frame<'_>) {
+    let rect = app.layout.focus_mode_button;
+    if rect.w <= 0.0 {
+        return;
+    }
+    let bar = app.layout.top_bar;
+    let clip = rect.intersect(bar);
+    app.hits.focus_mode = clip;
+    let hovered = app.pointer.hover == Hover::FocusMode;
+    let active = app.markdown_focus();
+    if app.writing_workspace() && !hovered && !active {
+        return;
+    }
+    let p = &app.palette;
+    draw_button(frame, p, rect, bar, hovered, active);
+    let color = if active {
+        p.accent
+    } else if hovered {
+        p.text
+    } else {
+        p.text_muted
+    };
+    icons::focus_mode(frame, center(rect), color, clip);
+}
+
+/// 绘制标签栏右端的「在浏览器中打开」按钮（`Layout::browser`）：出现、消失时随按钮宽度淡入
+/// 淡出并缩放，同预览切换。
+fn draw_browser_button(app: &App, frame: &mut Frame<'_>) {
+    let button = app.layout.browser;
+    if button.w <= 0.0 {
+        return;
+    }
+    let p = &app.palette;
+    let present = app.browser_page().is_some();
+    let share = app.motion.module_fx.browser.share(present);
+    let opacity = app.motion.module_fx.browser.opacity(present);
+    let hovered = present && app.pointer.hover == Hover::Browser;
+    // 底色与图标一同淡入淡出，宽度变化途中不显示随按钮移动的底色。
+    frame.with_opacity(opacity, |frame| {
+        draw_button(frame, p, button, app.layout.top_bar, hovered, false);
+        let color = if hovered { p.text } else { p.text_muted };
+        let clip = button.intersect(app.layout.top_bar);
+        icons::globe(frame, center(button), 0.6 + 0.4 * share, color, clip);
+    });
+}
+
+/// 绘制标签栏右端的「源代码 / 分栏 / 预览」三段切换，当前模式的按钮显示按下底色和正文色图标。
+///
+/// 在可预览与不可预览的文件之间切换时（`App::track_modules`），按钮按比例收窄或展开
+/// （`Layout::preview`），图标随之淡入淡出并缩放，只绘制在按钮内；收窄途中按下状态沿用
+/// 最后一帧的模式，且不响应点击。
+fn draw_preview_button(app: &mut App, frame: &mut Frame<'_>) {
+    use momark_editor::PreviewMode::*;
+    let group = app.layout.preview;
+    let present = app.preview_switch_available();
+    if present {
+        app.motion.module_fx.preview_mode = app.editor.active().map(|d| d.preview_mode());
+    }
+    let Some(current) = app.motion.module_fx.preview_mode.filter(|_| group.w > 0.0) else {
+        return;
+    };
+    let p = &app.palette;
+    let share = app.motion.module_fx.preview.share(present);
+    let opacity = app.motion.module_fx.preview.opacity(present);
+    let segments = crate::layout::preview_segments(group);
+    let hover = app.pointer.hover;
+    let under = if !app.editor.tabs().is_empty() || app.panes.card.is_some() {
+        p.tab_strip_bg()
+    } else {
+        p.editor_bg
+    };
+    let modes = [Source, Split, Preview];
+    let active_slot = modes
+        .into_iter()
+        .zip(segments)
+        .find_map(|(m, rect)| (m == current).then_some(rect));
+    // 分段底槽、选中凸起段与图标一同淡入淡出，风格与侧栏视图切换控件一致。
+    frame.with_opacity(opacity, |frame| {
+        let bar_clip = app.layout.top_bar;
+        crate::view::controls::segment_track(frame, p, group, under, active_slot, bar_clip);
+        for (mode, button) in modes.into_iter().zip(segments) {
+            let hovered = present && hover == Hover::Preview(mode);
+            let on = current == mode;
+            if !on && hovered {
+                frame.rect_clipped(button, p.hover, RADIUS_ROW, bar_clip);
+            }
+            let color = if hovered { p.text } else { p.text_muted };
+            let k = 0.93 * (0.6 + 0.4 * share);
+            let clip = button.intersect(bar_clip);
+            match mode {
+                Source => icons::code_scaled(frame, center(button), k, color, clip),
+                Split => icons::split_scaled(frame, center(button), k, color, clip),
+                Preview => icons::eye(frame, center(button), k, color, clip),
+            }
+        }
+    });
+}
+
+/// 绘制第 `index` 个标签（占据 `tab` 矩形，裁剪到 `view`），返回其命中区域。
+fn draw_tab(
+    app: &App,
+    frame: &mut Frame<'_>,
+    index: usize,
+    tab: Rect,
+    label: &TabLabel,
+    view: Rect,
+    flare_clip: Rect,
+) -> TabHit {
+    let p = &app.palette;
+    let doc = &app.editor.documents[index];
+    let active = app.editor.active == Some(index);
+    let hovered = matches!(app.pointer.hover, Hover::Tab(i, _) if i == index);
+    // 多选里不是当前的标签：用圆角胶囊浅标底色，文字用当前标签的颜色。
+    let marked = !active && app.tabs_multi_selected() && app.tab_selection().contains(&doc.id);
+    // 不在前台的窗格的当前标签：同样与下方编辑区连通，只用较淡的标题区分焦点的窗格。
+    let behind = active && app.panes.drawing_background;
+
+    if active {
+        draw_connected_tab_fill(frame, tab, p.editor_bg, p.chrome_border(), view, flare_clip);
+    } else if marked {
+        let pill = Rect::new(tab.x, tab.y + 1.0, tab.w, (tab.h - 5.0).max(0.0));
+        frame.rect_clipped(
+            pill,
+            p.tab_fill.alpha(p.tab_fill.a * 0.65),
+            RADIUS_TAB,
+            view,
+        );
+    } else if hovered {
+        let pill = Rect::new(tab.x, tab.y + 1.0, tab.w, (tab.h - 5.0).max(0.0));
+        frame.rect_clipped(pill, p.tab_strip_hover(), RADIUS_TAB, view);
+    }
+
+    // 图标按 `tab_icon_name` 取。
+    let icon_name = tab_icon_name(doc);
+    let icon = (tab.x + 10.0, icon_center_y(app, tab, app.fonts.ui));
+    let cx = if doc.reading == Some(momark_editor::Reading::Library) {
+        let c = (icon.0 + icons::FILE_WIDTH / 2.0, icon.1);
+        super::library::home_icon(frame, c, p.accent, view);
+        icon.0 + icons::FILE_WIDTH + 7.0
+    } else if doc.reading == Some(momark_editor::Reading::NewTab) {
+        icons::new_file(
+            frame,
+            (icon.0 + 1.0, icon.1 - 7.5),
+            if active && !behind {
+                p.text_muted
+            } else {
+                p.text_dim
+            },
+            view,
+        );
+        icon.0 + icons::FILE_WIDTH + 7.0
+    } else {
+        draw_file_icon(frame, p, icon, &icon_name, view) + 7.0
+    };
+    let deleted = doc.is_deleted_on_disk();
+    let color = if deleted {
+        p.warning
+    } else if (active && !behind) || marked {
+        p.text
+    } else {
+        p.text_muted
+    };
+    // 预览标签（见 `App::preview_index`）的名称倾斜，与普通标签区分。
+    let text_right = if app.preview_index() == Some(index) {
+        ui_text_italic(frame, app, cx, tab, &label.name, color, view)
+    } else {
+        ui_text(frame, app, cx, tab, &label.name, color, view)
+    };
+    if deleted && text_right > cx {
+        let strike_y = (tab.y + tab.h * 0.5).round();
+        frame.rect_clipped(
+            Rect::new(cx, strike_y, text_right - cx, 1.0),
+            color.alpha(0.75),
+            0.0,
+            view,
+        );
+    }
+    let cx = text_right;
+
+    if let Some(folder) = &label.folder {
+        ui_text_small(frame, app, cx + 6.0, tab, folder, p.text_dim, view);
+    }
+
+    let close = tab_close(tab);
+    if doc.is_dirty() && !hovered {
+        let dot_color = if app.effective_auto_save() == momark_config::AutoSave::Off {
+            p.modified_dot
+        } else {
+            p.text_dim.alpha(0.6)
+        };
+        let dot = Rect::new(close.x + 5.0, close.y + 5.0, 6.0, 6.0);
+        frame.rect_clipped(dot, dot_color, 3.0, view);
+    } else {
+        draw_editor_tab_close(
+            frame,
+            p,
+            close,
+            app.pointer.hover == Hover::Tab(index, true),
+            active || hovered,
+            view,
+        );
+    }
+
+    TabHit {
+        index,
+        tab,
+        close,
+        elided: label.elided,
+    }
+}
+
+/// 绘制与下方编辑区无缝连通的标签底形：顶部两角圆润，底边贴齐编辑区上沿并向左右外翻出反圆角，
+/// 并沿外沿纸面外侧绘制极淡 `1 px` 轮廓线，保持内部底色纯净无侵入。
+fn draw_connected_tab_fill(
+    frame: &mut Frame<'_>,
+    tab: Rect,
+    fill: Color,
+    border: Color,
+    clip: Rect,
+    flare_clip: Rect,
+) {
+    frame.rect_corners(tab, fill, [TAB_TOP_RADIUS, TAB_TOP_RADIUS, 0.0, 0.0], clip);
+    let r = TAB_FLARE_RADIUS.min(tab.h * 0.5).min(tab.w * 0.5);
+    if r > 0.5 {
+        let left_clip = Rect::new(tab.x - r, tab.bottom() - r, r, r).intersect(flare_clip);
+        if left_clip.w > 0.0 && left_clip.h > 0.0 {
+            let left_box = Rect::new(tab.x - 2.0 * r, tab.bottom() - 2.0 * r, 2.0 * r, 2.0 * r);
+            frame.within(left_clip, |frame| frame.round_corners(left_box, r, fill));
+            frame.stroke(
+                &[Stroke::Arc(
+                    tab.x - r,
+                    tab.bottom() - r,
+                    (r - 0.5).max(0.5),
+                    0.0,
+                    FRAC_PI_2,
+                )],
+                1.0,
+                border,
+                left_clip,
+            );
+        }
+        let right_clip = Rect::new(tab.right(), tab.bottom() - r, r, r).intersect(flare_clip);
+        if right_clip.w > 0.0 && right_clip.h > 0.0 {
+            let right_box = Rect::new(tab.right(), tab.bottom() - 2.0 * r, 2.0 * r, 2.0 * r);
+            frame.within(right_clip, |frame| frame.round_corners(right_box, r, fill));
+            frame.stroke(
+                &[Stroke::Arc(
+                    tab.right() + r,
+                    tab.bottom() - r,
+                    (r - 0.5).max(0.5),
+                    FRAC_PI_2,
+                    PI,
+                )],
+                1.0,
+                border,
+                right_clip,
+            );
+        }
+    }
+
+    let top_r = TAB_TOP_RADIUS.min(tab.w * 0.5).min(tab.h * 0.5);
+    let side_bottom = (tab.bottom() - r).max(tab.y + top_r);
+    if tab.w > 2.0 * top_r && top_r > 0.5 {
+        let outline_clip = Rect::new(
+            (clip.x - 1.0).max(0.0),
+            (clip.y - 1.0).max(0.0),
+            clip.w + 2.0,
+            clip.h + 1.0,
+        );
+        let shapes = [
+            Stroke::Line(tab.x - 0.5, side_bottom, tab.x - 0.5, tab.y + top_r),
+            Stroke::Arc(tab.x + top_r, tab.y + top_r, top_r + 0.5, -PI, -FRAC_PI_2),
+            Stroke::Line(tab.x + top_r, tab.y - 0.5, tab.right() - top_r, tab.y - 0.5),
+            Stroke::Arc(
+                tab.right() - top_r,
+                tab.y + top_r,
+                top_r + 0.5,
+                -FRAC_PI_2,
+                0.0,
+            ),
+            Stroke::Line(
+                tab.right() + 0.5,
+                tab.y + top_r,
+                tab.right() + 0.5,
+                side_bottom,
+            ),
+        ];
+        frame.stroke(&shapes, 1.0, border, outline_clip);
+    }
+}
+
+/// 绘制编辑器标签右侧关闭按钮：未悬停标签较柔和，当前/悬停标签清晰，指针落在按钮上时铺圆底。
+fn draw_editor_tab_close(
+    frame: &mut Frame<'_>,
+    p: &Palette,
+    close: Rect,
+    on: bool,
+    emphasized: bool,
+    clip: Rect,
+) {
+    if on {
+        frame.rect_clipped(close, p.hover, close.h / 2.0, clip);
+    }
+    let color = if on {
+        p.text
+    } else if emphasized {
+        p.text_muted
+    } else {
+        p.text_dim.alpha(0.75)
+    };
+    icons::close(frame, center(close), 6.5, color, clip);
+}
+
+/// 标签的底（编辑区和终端面板的标签共用），都不带边：当前的是一块实底，颜色由主题定，带一点
+/// 强调色；悬停只铺浅色。
+///
+/// 选中与悬停的区分依靠实底与浅色，而非两种相近的灰色。
+pub(in crate::view) fn draw_tab_fill(
+    frame: &mut Frame<'_>,
+    p: &Palette,
+    tab: Rect,
+    active: bool,
+    hovered: bool,
+    clip: Rect,
+) {
+    if active {
+        frame.rect_clipped(tab, p.tab_fill, RADIUS_TAB, clip);
+    } else if hovered {
+        frame.rect_clipped(tab, p.hover, RADIUS_TAB, clip);
+    }
+}
+
+/// 标签的关闭按钮：固定在标签右端，所有标签的关闭按钮位置一致。
+pub(in crate::view) fn tab_close(tab: Rect) -> Rect {
+    let y = tab.y + (tab.h - 16.0) / 2.0;
+    Rect::new(tab.right() - 6.0 - 16.0, y, 16.0, 16.0)
+}
+
+/// 绘制关闭按钮；`on` 为真（鼠标在按钮上）时垫一个圆底。
+///
+/// 按钮的圆形直径为 16 逻辑像素，比其他按钮小，与标签的胶囊形状协调。
+pub(in crate::view) fn draw_tab_close(
+    frame: &mut Frame<'_>,
+    p: &Palette,
+    close: Rect,
+    on: bool,
+    clip: Rect,
+) {
+    if on {
+        frame.rect_clipped(close, p.hover, close.h / 2.0, clip);
+    }
+    let color = if on { p.text_muted } else { p.text_dim };
+    icons::close(frame, center(close), 6.5, color, clip);
+}

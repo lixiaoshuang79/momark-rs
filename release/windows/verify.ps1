@@ -1,0 +1,176 @@
+param([string]$Target = 'x86_64-pc-windows-msvc')
+$ErrorActionPreference = 'Stop'
+$root = (Resolve-Path "$PSScriptRoot/../..").Path
+$version = (& node "$PSScriptRoot/../common/version.mjs").Trim()
+if ($LASTEXITCODE -ne 0) { throw 'cannot read the VERSION file' }
+$bundle = "$root/target/$Target/release/bundle"
+$work = Join-Path $env:RUNNER_TEMP 'momark-installer-verification'
+New-Item -ItemType Directory -Force $work | Out-Null
+$update = "$root/crates/momark-app/src/updates/installer/update.ps1"
+# The NSIS installer changes the user's Path and the MSI changes the machine's.
+function Get-CommandPath([string]$Kind) {
+    $scope = if ($Kind -eq 'nsis') { 'User' } else { 'Machine' }
+    @([Environment]::GetEnvironmentVariable('Path', $scope) -split ';' | ForEach-Object { $_.TrimEnd('\') })
+}
+# File associations and the file manager take the icon from the executable itself.
+$shell = Add-Type -Name Shell -Namespace MomarkVerify -PassThru -MemberDefinition '[DllImport("shell32.dll", CharSet = CharSet.Unicode)] public static extern uint ExtractIconEx(string file, int index, IntPtr large, IntPtr small, uint count);'
+if ($shell::ExtractIconEx("$root/target/$Target/release/momark.exe", -1, [IntPtr]::Zero, [IntPtr]::Zero, 0) -lt 1) { throw 'momark.exe has no embedded icon' }
+foreach ($kind in @('nsis', 'msi')) {
+    $directory = Join-Path $work "$kind installation with spaces"
+    $suffix = if ($kind -eq 'nsis') { '-setup.exe' } else { '.msi' }
+    # msiexec cannot open a package path written with forward slashes (error 1619).
+    $setup = (Resolve-Path "$bundle/$kind/Momark-$version-windows-x64$suffix").Path
+    $classes = if ($kind -eq 'nsis') { 'HKCU:\Software\Classes' } else { 'HKLM:\Software\Classes' }
+    # An earlier NSIS version listed momark in each type's OpenWithProgids; installing must remove it.
+    # `New-Item -Force` also creates missing parent keys, but it would recreate an existing key and
+    # drop other programs' entries, so it runs only when the key is missing.
+    # The Start menu and Windows' app lists show the name Momark. The NSIS shortcut goes in the user's
+    # Start menu, the MSI one in a Momark folder of the machine's; an existing lowercase shortcut must
+    # not keep its name.
+    $menu = if ($kind -eq 'nsis') { [Environment]::GetFolderPath('Programs') } else { Join-Path ([Environment]::GetFolderPath('CommonPrograms')) 'Momark' }
+    if ($kind -eq 'nsis') {
+        Set-Content -LiteralPath (Join-Path $menu 'momark.lnk') -Value ''
+        $listing = "$classes\.json\OpenWithProgids"
+        if (-not (Test-Path -LiteralPath $listing)) { New-Item -Force -Path $listing | Out-Null }
+        New-ItemProperty -Force -LiteralPath $listing -Name 'momark.JSON' -Value '' | Out-Null
+    }
+    try {
+        if ($kind -eq 'nsis') {
+            $process = Start-Process -FilePath $setup -ArgumentList "/S /D=$directory" -Wait -PassThru
+        } else {
+            $process = Start-Process msiexec.exe -ArgumentList "/i `"$setup`" /qn /norestart INSTALLFOLDER=`"$directory`"" -Wait -PassThru
+        }
+        if ($process.ExitCode -notin @(0, 1641, 3010)) { throw "$kind installation failed: $($process.ExitCode)" }
+        foreach ($file in @('momark.exe', 'momark-installation', 'bin/momark', 'bin/momark.cmd')) {
+            if (-not (Test-Path "$directory/$file")) { throw "${kind}: missing $file" }
+        }
+        if ((Get-Content "$directory/bin/momark" -Raw) -match "`r") { throw "${kind}: bin/momark has CRLF line endings" }
+        if ((Get-CommandPath $kind) -notcontains "$directory\bin") { throw "${kind}: bin is not on the Path" }
+        if ((Get-Content "$directory/momark-installation" -Raw).Trim() -ne $kind) { throw 'incorrect installation marker' }
+        # Each type's ProgID shows the document icon of its group.
+        foreach ($pair in @(@('JSON', 'json'), @('MARKDOWN', 'markdown'), @('MD', 'markdown'), @('RS', 'rust'), @('SQL', 'code'))) {
+            $icon = (Get-ItemProperty -LiteralPath "$classes\momark.$($pair[0])\DefaultIcon").'(default)'
+            $icoPath = "$directory\icons\$($pair[1]).ico"
+            if ($icon -ne "$icoPath,0") { throw "${kind}: wrong icon for $($pair[0]): $icon" }
+            if (-not (Test-Path -LiteralPath $icoPath)) { throw "${kind}: missing $icoPath" }
+        }
+        $command = (Get-ItemProperty -LiteralPath "$classes\momark.JSON\shell\open\command").'(default)'
+        if ($command -ne "`"$directory\momark.exe`" `"%1`"") { throw "${kind}: wrong open command: $command" }
+        foreach ($ext in @('.json', '.md', '.markdown')) {
+            if ($null -eq (Get-ItemProperty -LiteralPath "$classes\Applications\momark.exe\SupportedTypes").$ext) { throw "${kind}: $ext is not a supported type" }
+        }
+        if ((Get-ItemProperty -LiteralPath "$classes\Applications\momark.exe").FriendlyAppName -cne 'Momark') { throw "${kind}: the application is not named Momark" }
+        $appPaths = if ($kind -eq 'nsis') { 'HKCU:\Software\Microsoft\Windows\CurrentVersion\App Paths\momark.exe' } else { 'HKLM:\Software\Microsoft\Windows\CurrentVersion\App Paths\momark.exe' }
+        if ((Get-ItemProperty -LiteralPath $appPaths).'(default)' -ne "$directory\momark.exe") { throw "${kind}: wrong App Paths executable" }
+        if ((Get-ItemProperty -LiteralPath $appPaths).Path.TrimEnd('\') -ne $directory) { throw "${kind}: wrong App Paths directory" }
+        # Explorer context menu: supported types open the file, folders and their empty space open
+        # the folder. The label follows the installer's language.
+        foreach ($verb in @(@('SystemFileAssociations\.json', '%1'), @('SystemFileAssociations\.md', '%1'), @('SystemFileAssociations\.markdown', '%1'), @('Directory', '%V'), @('Directory\Background', '%V'))) {
+            $key = "$classes\$($verb[0])\shell\momark"
+            if (-not (Get-ItemProperty -LiteralPath $key -ErrorAction SilentlyContinue).'(default)') { throw "${kind}: no context menu label under $($verb[0])" }
+            $command = (Get-ItemProperty -LiteralPath "$key\command").'(default)'
+            if ($command -ne "`"$directory\momark.exe`" `"$($verb[1])`"") { throw "${kind}: wrong context menu command under $($verb[0]): $command" }
+        }
+        # Markdown files (.md and .markdown) are associated by default.
+        foreach ($type in @('md', 'markdown')) {
+            $upper = $type.ToUpperInvariant()
+            if ((Get-ItemProperty -LiteralPath "$classes\.$type").'(default)' -ne "momark.$upper") { throw "${kind}: .$type default handler is not momark.$upper" }
+            $listed = Get-ItemProperty -LiteralPath "$classes\.$type\OpenWithProgids" -ErrorAction SilentlyContinue
+            if ($null -eq $listed -or $null -eq $listed."momark.$upper") { throw "${kind}: momark.$upper is not listed under .$type OpenWithProgids" }
+        }
+        # The momark: URL scheme hands the whole link to momark.exe.
+        if ($null -eq (Get-ItemProperty -LiteralPath "$classes\momark").'URL Protocol') { throw "${kind}: momark is not a URL scheme" }
+        $command = (Get-ItemProperty -LiteralPath "$classes\momark\shell\open\command").'(default)'
+        if ($command -ne "`"$directory\momark.exe`" `"%1`"") { throw "${kind}: wrong URL scheme command: $command" }
+        $link = Get-ChildItem -LiteralPath $menu -Filter 'momark.lnk'
+        if (@($link).Count -ne 1 -or $link.Name -cne 'Momark.lnk') { throw "${kind}: the Start menu shortcut is not named Momark" }
+        if ($kind -eq 'msi' -and (Get-Item -LiteralPath $menu).Name -cne 'Momark') { throw 'msi: the Start menu folder is not named Momark' }
+        if ($kind -eq 'nsis' -and (Get-ItemProperty -LiteralPath 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\momark').DisplayName -cne 'Momark') { throw 'nsis: the installed app is not listed as Momark' }
+        # A handler listed under a type makes Windows ask which program to use, and for types it runs
+        # on double-click (BAT, CMD) the question replaces running the script.
+        foreach ($type in @('json', 'txt', 'bat', 'cmd')) {
+            $listed = Get-ItemProperty -LiteralPath "$classes\.$type\OpenWithProgids" -ErrorAction SilentlyContinue
+            if ($null -ne $listed -and $null -ne $listed."momark.$type") { throw "${kind}: momark is listed under .$type" }
+        }
+        foreach ($type in @('bat', 'cmd')) {
+            if (Test-Path -LiteralPath "$classes\momark.$type") { throw "${kind}: $type must not be registered" }
+        }
+        # Listing momark under the types is the user's choice. Once chosen it survives a later silent
+        # installation, which is how updates run; /FILETYPES=0 turns it off again.
+        if ($kind -eq 'nsis') {
+            $listed = { $null -ne (Get-ItemProperty -LiteralPath "$classes\.json\OpenWithProgids" -ErrorAction SilentlyContinue).'momark.JSON' }
+            $mdAssociated = { (Get-ItemProperty -LiteralPath "$classes\.md" -ErrorAction SilentlyContinue).'(default)' -eq 'momark.MD' }
+            foreach ($step in @(@('/FILETYPES=1', $true), @('', $true), @('/FILETYPES=0', $false), @('', $false))) {
+                $process = Start-Process -FilePath $setup -ArgumentList "/S $($step[0]) /D=$directory" -Wait -PassThru
+                if ($process.ExitCode -ne 0) { throw "nsis installation with '$($step[0])' failed: $($process.ExitCode)" }
+                if ((& $listed) -ne $step[1]) { throw "nsis: after '$($step[0])' the json listing is not $($step[1])" }
+                if (-not (& $mdAssociated)) { throw "nsis: after '$($step[0])' .md lost its default association" }
+            }
+            foreach ($step in @(@('/MARKDOWN=0', $false), @('', $false), @('/MARKDOWN=1', $true), @('', $true))) {
+                $process = Start-Process -FilePath $setup -ArgumentList "/S $($step[0]) /D=$directory" -Wait -PassThru
+                if ($process.ExitCode -ne 0) { throw "nsis installation with '$($step[0])' failed: $($process.ExitCode)" }
+                if ((& $mdAssociated) -ne $step[1]) { throw "nsis: after '$($step[0])' the md association is not $($step[1])" }
+            }
+            # Unassociating must not overwrite another application's .md handler.
+            Set-ItemProperty -LiteralPath "$classes\.md" -Name '(default)' -Value 'Other.Markdown'
+            $process = Start-Process -FilePath $setup -ArgumentList "/S /MARKDOWN=0 /D=$directory" -Wait -PassThru
+            if ($process.ExitCode -ne 0) { throw "nsis installation preserving Other.Markdown failed: $($process.ExitCode)" }
+            if ((Get-ItemProperty -LiteralPath "$classes\.md").'(default)' -ne 'Other.Markdown') { throw 'nsis: unassociating overwrote non-Momark .md handler' }
+            $process = Start-Process -FilePath $setup -ArgumentList "/S /MARKDOWN=1 /D=$directory" -Wait -PassThru
+            if ($process.ExitCode -ne 0) { throw "nsis installation restoring Markdown failed: $($process.ExitCode)" }
+        }
+        # A short-lived parent exercises the updater's wait before reinstalling.
+        $parent = Start-Process powershell.exe -ArgumentList '-NoProfile -Command "Start-Sleep -Seconds 2"' -PassThru -WindowStyle Hidden
+        # The updater is started the way the application starts it: `-Command` with the script
+        # inlined, and its parameters in `MOMARK_UPDATE_*` environment variables. Passing them as
+        # `-File` arguments would reach a script that no longer declares `param`, leaving every
+        # parameter empty.
+        $env:MOMARK_UPDATE_PARENT = "$($parent.Id)"
+        $env:MOMARK_UPDATE_SETUP = $setup
+        $env:MOMARK_UPDATE_EXE = "$directory/momark.exe"
+        $env:MOMARK_UPDATE_KIND = $kind
+        $env:MOMARK_UPDATE_RELAUNCH = '0'
+        & powershell.exe -NoProfile -NonInteractive -Command (Get-Content -LiteralPath $update -Raw)
+        $status = $LASTEXITCODE
+        Remove-Item Env:MOMARK_UPDATE_*
+        if ($status -ne 0) { throw "$kind updater failed" }
+        foreach ($file in @('momark.exe')) {
+            if ((Get-FileHash "$directory/$file").Hash -ne (Get-FileHash "$root/target/$Target/release/$file").Hash) {
+                throw "$kind update changed $file"
+            }
+        }
+    } finally {
+        if ($kind -eq 'nsis' -and (Test-Path "$directory/uninstall.exe")) {
+            $uninstall = Start-Process "$directory/uninstall.exe" -ArgumentList '/S' -Wait -PassThru
+        } elseif ($kind -eq 'msi') {
+            $uninstall = Start-Process msiexec.exe -ArgumentList "/x `"$setup`" /qn /norestart" -Wait -PassThru
+        }
+    }
+    foreach ($file in @('conpty.dll', 'OpenConsole.exe')) {
+        if (Test-Path "$directory/$file") { throw "${kind}: uninstall left $file behind" }
+    }
+    if ((Get-CommandPath $kind) -contains "$directory\bin") { throw "${kind}: uninstall left bin on the Path" }
+    foreach ($type in @('JSON', 'MD', 'MARKDOWN')) {
+        if (Test-Path -LiteralPath "$classes\momark.$type") { throw "${kind}: uninstall left momark.$type behind" }
+    }
+    foreach ($type in @('md', 'markdown')) {
+        $upper = $type.ToUpperInvariant()
+        if ((Get-ItemProperty -LiteralPath "$classes\.$type" -ErrorAction SilentlyContinue).'(default)' -eq "momark.$upper") {
+            throw "${kind}: uninstall left .$type default handler"
+        }
+        $listed = Get-ItemProperty -LiteralPath "$classes\.$type\OpenWithProgids" -ErrorAction SilentlyContinue
+        if ($null -ne $listed -and $null -ne $listed."momark.$upper") {
+            throw "${kind}: uninstall left momark.$upper under .$type OpenWithProgids"
+        }
+    }
+    if (Test-Path "$directory/icons") { throw "${kind}: uninstall left the icons behind" }
+    if (Test-Path -LiteralPath "$classes\Applications\momark.exe") { throw "${kind}: uninstall left the application behind" }
+    if (Test-Path -LiteralPath $appPaths) { throw "${kind}: uninstall left App Paths behind" }
+    foreach ($key in @('SystemFileAssociations\.json', 'SystemFileAssociations\.md', 'SystemFileAssociations\.markdown', 'Directory', 'Directory\Background')) {
+        if (Test-Path -LiteralPath "$classes\$key\shell\momark") { throw "${kind}: uninstall left the context menu under $key" }
+    }
+    if (Test-Path -LiteralPath "$classes\momark") { throw "${kind}: uninstall left the URL scheme behind" }
+    if (Test-Path -LiteralPath (Join-Path $menu 'Momark.lnk')) { throw "${kind}: uninstall left the Start menu shortcut behind" }
+}
+Expand-Archive "$bundle/portable/Momark-$version-windows-x64-portable.zip" "$work/portable" -Force
+if ((Test-Path "$work/portable/momark-installation") -or -not (Test-Path "$work/portable/momark.exe") -or -not (Test-Path "$work/portable/bin/momark") -or -not (Test-Path "$work/portable/data/README.txt")) { throw 'invalid portable layout' }

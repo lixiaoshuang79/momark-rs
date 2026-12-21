@@ -1,0 +1,25 @@
+[package]
+name = "momark-plugins"
+description = "墨记插件管理：签名认证、打包与解包、安装、更新、回退、卸载、插件索引与内置插件登记。不依赖界面。"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[dependencies]
+momark-ext.workspace = true
+momark-preview.workspace = true
+momark-plugin-runtime.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+ed25519-dalek = { version = "2.2", default-features = false, features = ["std", "fast"] }
+getrandom.workspace = true
+miniz_oxide = { version = "0.8", default-features = false, features = ["with-alloc"] }
+
+[dev-dependencies]
+
+[lints]
+workspace = true

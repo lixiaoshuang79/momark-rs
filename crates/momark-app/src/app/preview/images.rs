@@ -1,0 +1,553 @@
+//! 图片与 SVG 预览。
+//!
+//! 位图解码和 SVG 光栅化都在后台线程中进行：标签先打开，任务完成后再显示。只处理当前标签，
+//! 因此恢复上次打开的多个图片标签时不会同时解码全部图片。
+
+use std::collections::HashSet;
+use std::sync::{Arc, mpsc};
+use web_time::Instant;
+
+use momark_config::State;
+use momark_editor::{DocumentId, Editor, PictureState, PreviewKind, PreviewMode};
+use momark_preview::image::{self, Picture, Pixels, Source};
+
+pub(crate) use super::system_glyphs;
+use crate::app::{App, UserEvent};
+
+mod viewport;
+pub(crate) use viewport::PictureView;
+
+/// 后台完成的加载任务：文档、任务依据的文档版本号（`revision`）、加载结果。
+type Done = (DocumentId, u64, Result<Picture, String>);
+/// 后台绘制完成的 SVG：文档、源图片、光栅化的结果，以及结果是否为整张图的低分辨率位图
+/// （[`PictureCache::base`]）。
+type Rendered = (DocumentId, Arc<Picture>, Raster, bool);
+
+/// 一次 SVG 后台绘制：（文档，图片的 `Arc` 指针地址，整张图的大小，绘制的部分，是否为低分辨率
+/// 位图），大小和位置的单位为物理像素。
+type Drawing = (DocumentId, usize, (u32, u32), [u32; 4], bool);
+
+/// 图片与 SVG 的后台任务状态：任务结果的通道，以及进行中的任务记录。
+pub(crate) struct ImageJobs {
+    sender: mpsc::Sender<Done>,
+    receiver: mpsc::Receiver<Done>,
+    /// 已提交后台、尚未返回的加载任务，键为（文档，文档版本号）。
+    pending: HashSet<(DocumentId, u64)>,
+    /// 首次提交图片/SVG 后台解码的时刻，供 [`App::holding_frame`] 避免切页闪白。
+    pub(crate) first_load_since: Option<(DocumentId, Instant)>,
+    rendered_sender: mpsc::Sender<Rendered>,
+    rendered: mpsc::Receiver<Rendered>,
+    /// 正在后台绘制的 SVG；完成前不提交新的绘制（见 [`App::render_picture`]）。
+    drawing: Option<Drawing>,
+    split_sender: mpsc::Sender<Done>,
+    split_done: mpsc::Receiver<Done>,
+    /// 最近显示过的两个标签：当前标签和它之前的那一个。
+    ///
+    /// 其余标签解码好的图在后台释放；保留前一个，两张图之间来回切换时不必重新解码。
+    shown: [Option<DocumentId>; 2],
+}
+
+/// 分栏预览（[`PreviewMode::Split`]）右边那张图：跟着文字实时重画。
+///
+/// 同一时刻只在后台解析一版：打字快过解析时，上一版回来以后直接解析最新的，中间的版本跳过，
+/// 不用定时器。写到一半、解析不了的时候还显示上一张画好的图，下面一行写出错在哪里，不会每
+/// 输入一个字符就显示一页报错。
+#[derive(Debug, Default)]
+pub(crate) struct SplitPreview {
+    /// 预览的是哪个文档；当前标签换了时从头开始。
+    pub doc: Option<DocumentId>,
+    /// 最近一次解析成功的图。
+    pub picture: Option<Arc<Picture>>,
+    /// 最新解析过的那一版解析不了时的原因。
+    pub error: Option<String>,
+    /// 最新解析过的文档版本（`Document::revision`），成功与否都算。
+    checked: Option<u64>,
+    /// 正在后台解析的版本。
+    pending: Option<u64>,
+}
+
+impl SplitPreview {
+    /// 分栏预览已有对应版本的成功解析结果时返回该图。
+    pub(super) fn ready_picture(&self, doc: DocumentId, revision: u64) -> Option<Arc<Picture>> {
+        self.picture
+            .clone()
+            .filter(|_| self.doc == Some(doc) && self.checked == Some(revision))
+            .filter(|_| self.error.is_none())
+    }
+
+    /// 从整页预览切到分栏时复用已解码的图片，避免对同一版本重复解析。
+    pub(super) fn seed_from_preview(
+        &mut self,
+        doc: DocumentId,
+        revision: u64,
+        picture: Arc<Picture>,
+    ) {
+        if !(self.doc == Some(doc) && self.checked == Some(revision)) {
+            *self = SplitPreview {
+                doc: Some(doc),
+                picture: Some(picture),
+                checked: Some(revision),
+                ..SplitPreview::default()
+            };
+        }
+    }
+}
+
+impl Default for ImageJobs {
+    fn default() -> Self {
+        let (sender, receiver) = mpsc::channel();
+        let (rendered_sender, rendered) = mpsc::channel();
+        let (split_sender, split_done) = mpsc::channel();
+        Self {
+            sender,
+            receiver,
+            pending: HashSet::new(),
+            first_load_since: None,
+            rendered_sender,
+            rendered,
+            drawing: None,
+            split_sender,
+            split_done,
+            shown: [None; 2],
+        }
+    }
+}
+
+impl App {
+    /// 当前标签换了时，释放既不是当前标签、前一个标签，也不是其他窗格的当前标签的文档里解码
+    /// 好的图。
+    fn release_hidden_pictures(&mut self) {
+        let active = self.editor.active().map(|d| d.id);
+        let shown = &mut self.preview.images.shown;
+        if active.is_none() || shown[0] == active {
+            return;
+        }
+        *shown = [active, shown[0]];
+        let mut keep = shown.to_vec();
+        keep.extend(self.editor.panes.others.iter().map(|p| p.active));
+        for doc in &mut self.editor.documents {
+            if !keep.contains(&Some(doc.id)) {
+                doc.release_picture();
+                doc.release_table();
+            }
+        }
+    }
+
+    /// 当前标签的图片尚未加载时，提交后台加载任务；每次绘制前调用。
+    pub(crate) fn advance_images(&mut self) {
+        self.release_hidden_pictures();
+        self.advance_previews();
+    }
+
+    /// 切换标签、读盘完成或切预览模式后，立即推进各类预览的首次解析/加载，避免先闪出一帧空白。
+    pub(in crate::app) fn prepare_previews_after_switch(&mut self, hold_since: Option<Instant>) {
+        if self.settings.standalone || self.settings.open || self.library_shown() {
+            return;
+        }
+        if self.editor.active().is_none_or(|d| d.is_pending()) {
+            return;
+        }
+        while let Ok(done) = self.preview.images.receiver.try_recv() {
+            self.accept_image(done);
+        }
+        self.prepare_markdown_after_switch(hold_since);
+        self.advance_json_with_since(hold_since);
+        self.advance_base();
+        self.poll_tables();
+        self.advance_tables_with_since(hold_since);
+        self.poll_pdf();
+        self.advance_pdf_with_since(hold_since);
+        self.advance_picture_load_with_since(hold_since);
+    }
+
+    /// 推进当前标签的各种预览：收下后台完成的结果，提交落后的解析、读取和绘制任务。
+    ///
+    /// 拆分后画其他窗格之前也调用：每个窗格有自己的预览状态。
+    pub(crate) fn advance_previews(&mut self) {
+        self.poll_markdown();
+        self.poll_pdf();
+        self.advance_json();
+        self.advance_base();
+        self.advance_split();
+        self.advance_markdown();
+        self.advance_pdf();
+        self.advance_picture_view();
+        self.advance_tables();
+        self.advance_picture_load_with_since(None);
+    }
+
+    fn advance_picture_load_with_since(&mut self, hold_since: Option<Instant>) {
+        let Some(doc) = self.editor.active() else {
+            return;
+        };
+        if !matches!(doc.picture, Some(PictureState::Loading)) {
+            return;
+        }
+        let key = (doc.id, doc.revision);
+        if self.preview.images.pending.contains(&key) {
+            return;
+        }
+        // 位图按路径读取；SVG 使用文档当前文本渲染，因此包含未保存的修改。
+        let job: Box<dyn FnOnce() -> Result<Picture, String> + Send> = if doc.unsupported.is_none()
+        {
+            let Some(rope) = doc.text().rope() else {
+                return;
+            };
+            let text = rope.to_string();
+            let base = doc
+                .path
+                .as_deref()
+                .and_then(|p| p.parent())
+                .map(|p| p.to_path_buf());
+            Box::new(move || image::load_svg(&text, base.as_deref(), Some(system_glyphs())))
+        } else {
+            let Some(path) = doc.path.clone() else {
+                return;
+            };
+            Box::new(move || image::load(&path))
+        };
+        self.preview.images.pending.insert(key);
+        if self
+            .preview
+            .images
+            .first_load_since
+            .is_none_or(|(id, _)| id != key.0)
+        {
+            self.preview.images.first_load_since =
+                Some((key.0, hold_since.unwrap_or_else(Instant::now)));
+        }
+        let (sender, proxy) = (self.preview.images.sender.clone(), self.link.proxy.clone());
+        momark_editor::background::spawn(move || {
+            let result = job();
+            if sender.send((key.0, key.1, result)).is_ok()
+                && let Some(proxy) = proxy
+            {
+                let _ = proxy.send_event(UserEvent::ImageReady);
+            }
+        });
+    }
+
+    /// 当前文档正在等待首次图片/SVG 解码完成时，返回开始等待的时刻（供 [`App::holding_frame`] 使用）。
+    pub(in crate::app) fn picture_holding_first_load(&self, id: DocumentId) -> Option<Instant> {
+        if self.settings.standalone || self.settings.open || self.library_shown() {
+            return None;
+        }
+        let doc = self.editor.active().filter(|d| d.id == id)?;
+        if !matches!(doc.picture, Some(PictureState::Loading)) {
+            return None;
+        }
+        let (doc_id, since) = self.preview.images.first_load_since?;
+        (doc_id == id && self.preview.images.pending.contains(&(id, doc.revision))).then_some(since)
+    }
+
+    /// 当前标签分栏预览、右边的图落后于文字时，在后台解析最新的文字（没保存的修改也算）。
+    fn advance_split(&mut self) {
+        let Some(doc) = self
+            .editor
+            .active()
+            .filter(|d| d.preview_mode() == PreviewMode::Split)
+            .filter(|d| d.preview_kind() == Some(momark_editor::PreviewKind::Svg))
+        else {
+            return;
+        };
+        let (id, revision) = (doc.id, doc.revision);
+        if self.preview.split.doc != Some(id) {
+            self.preview.split = SplitPreview {
+                doc: Some(id),
+                ..SplitPreview::default()
+            };
+        }
+        if self.preview.split.checked == Some(revision) || self.preview.split.pending.is_some() {
+            return;
+        }
+        let Some(rope) = doc.text().rope() else {
+            return;
+        };
+        let text = rope.to_string();
+        let base = doc.path.as_deref().and_then(|p| p.parent()).map(Into::into);
+        self.preview.split.pending = Some(revision);
+        let (sender, proxy) = (
+            self.preview.images.split_sender.clone(),
+            self.link.proxy.clone(),
+        );
+        momark_editor::background::spawn(move || {
+            let base: Option<std::path::PathBuf> = base;
+            let result = image::load_svg(&text, base.as_deref(), Some(system_glyphs()));
+            if sender.send((id, revision, result)).is_ok()
+                && let Some(proxy) = proxy
+            {
+                let _ = proxy.send_event(UserEvent::ImageReady);
+            }
+        });
+    }
+
+    /// 收下分栏预览解析好的一版；文字又改了时下一帧再解析最新的版本。不是前台窗格在等的
+    /// 那一版时原样交回。
+    fn accept_split(&mut self, (id, revision, result): Done) -> Option<Done> {
+        let split = &mut self.preview.split;
+        // 不是正在等的那一版（换过标签，或从预览切过来时已经接手了现成的图）就交回。
+        if split.doc != Some(id) || split.pending != Some(revision) {
+            return Some((id, revision, result));
+        }
+        split.pending = None;
+        split.checked = Some(revision);
+        match result {
+            Ok(picture) => {
+                split.picture = Some(Arc::new(picture));
+                split.error = None;
+            }
+            Err(reason) => split.error = Some(reason),
+        }
+        self.request_redraw();
+        None
+    }
+
+    /// 提交后台任务，绘制 SVG `picture` 的一部分：整张图为 `size`（宽、高）时的 `region`
+    /// （左上角的横、纵坐标和宽、高），单位为物理像素。`base` 表示结果用作整张图的低分辨率
+    /// 位图。`picture` 不是 SVG 时不提交。
+    ///
+    /// 拖动窗口边缘时 `size` 每帧都在变化。同一时刻只在后台绘制一张：已有绘制在进行时不提交，
+    /// 那一张完成后界面重绘，届时仍不符合的尺寸再提交。否则每帧一张，过时的绘制挤在共用的
+    /// 线程池里，排在 ⌘P、全局搜索之前。
+    pub(crate) fn render_picture(
+        &mut self,
+        id: DocumentId,
+        picture: &Arc<Picture>,
+        size: (u32, u32),
+        region: [u32; 4],
+        base: bool,
+    ) {
+        let Source::Vector(drawing) = &picture.source else {
+            return;
+        };
+        if self.preview.images.drawing.is_some() {
+            return;
+        }
+        self.preview.images.drawing = Some((id, Arc::as_ptr(picture) as usize, size, region, base));
+        let (sender, proxy, picture, drawing) = (
+            self.preview.images.rendered_sender.clone(),
+            self.link.proxy.clone(),
+            Arc::clone(picture),
+            Arc::clone(drawing),
+        );
+        momark_editor::background::spawn(move || {
+            let raster = Raster {
+                pixels: drawing.render_region(size, region),
+                size,
+                origin: (region[0], region[1]),
+            };
+            if sender.send((id, picture, raster, base)).is_ok()
+                && let Some(proxy) = proxy
+            {
+                let _ = proxy.send_event(UserEvent::ImageReady);
+            }
+        });
+    }
+
+    /// 接收后台完成的结果：加载好的图片放入对应文档，绘制好的 SVG 放入缩放缓存。
+    pub(crate) fn poll_images(&mut self) {
+        while let Ok(done) = self.preview.images.receiver.try_recv() {
+            self.accept_image(done);
+        }
+        while let Ok(done) = self.preview.images.split_done.try_recv() {
+            self.offer_to_panes(done, Self::accept_split);
+        }
+        while let Ok(rendered) = self.preview.images.rendered.try_recv() {
+            self.offer_to_panes(rendered, Self::accept_rendered);
+        }
+        // 其他窗格的预览各自收结果，画它们时收下。
+        if self.editor.panes.is_split() {
+            self.request_redraw();
+        }
+        self.poll_markdown();
+        self.poll_pdf();
+        self.poll_json();
+        self.poll_tables();
+    }
+
+    /// 先交给前台窗格收下 `item`，不要时依次交给其他窗格。
+    fn offer_to_panes<T>(&mut self, item: T, accept: fn(&mut App, T) -> Option<T>) {
+        let Some(mut item) = accept(self, item) else {
+            return;
+        };
+        for pane in self.background_panes() {
+            match self.with_pane(pane, move |app| accept(app, item)) {
+                Some(rest) => item = rest,
+                None => return,
+            }
+        }
+    }
+
+    /// 收下后台绘制好的一块 SVG；不是前台窗格正在显示的图时原样交回。
+    fn accept_rendered(&mut self, (id, picture, raster, base): Rendered) -> Option<Rendered> {
+        let px = &raster.pixels;
+        let region = [raster.origin.0, raster.origin.1, px.width, px.height];
+        let key = (
+            id,
+            Arc::as_ptr(&picture) as usize,
+            raster.size,
+            region,
+            base,
+        );
+        if self.preview.images.drawing == Some(key) {
+            self.preview.images.drawing = None;
+        }
+        // 文档或图片已经切换时丢弃结果。大小或位置与最新的显示不符的结果仍先使用，
+        // 其清晰度高于拉伸旧图；下一帧会按新的大小和位置重新提交绘制。
+        let split = self
+            .preview
+            .split
+            .picture
+            .as_ref()
+            .filter(|_| self.preview.split.doc == Some(id));
+        let current = self
+            .editor
+            .active()
+            .filter(|d| d.id == id)
+            .and_then(|d| d.picture().or(split));
+        if !current.is_some_and(|p| Arc::ptr_eq(p, &picture)) {
+            return Some((id, picture, raster, base));
+        }
+        let cache = self
+            .preview
+            .picture_cache
+            .take()
+            .filter(|c| c.doc == id && Arc::ptr_eq(&c.picture, &picture));
+        let mut cache = cache.unwrap_or(PictureCache {
+            doc: id,
+            picture,
+            sharp: None,
+            base: None,
+        });
+        if base {
+            cache.base = Some(raster.pixels);
+        } else {
+            cache.sharp = Some(raster);
+        }
+        self.preview.picture_cache = Some(cache);
+        self.request_redraw();
+        None
+    }
+
+    fn accept_image(&mut self, (id, revision, result): Done) {
+        self.preview.images.pending.remove(&(id, revision));
+        if self
+            .preview
+            .images
+            .first_load_since
+            .is_some_and(|(doc_id, _)| doc_id == id)
+        {
+            self.preview.images.first_load_since = None;
+        }
+        if let Some(index) = self.editor.index_of(id)
+            && self.editor.documents[index].set_picture(revision, result)
+        {
+            self.request_redraw();
+        }
+    }
+
+    /// Markdown 通过独立命令切换源码模式，不显示通用的预览切换按钮。
+    pub(crate) fn preview_switch_available(&self) -> bool {
+        self.editor.active().is_some_and(|doc| {
+            doc.preview_kind()
+                .is_some_and(|kind| kind != PreviewKind::Markdown)
+        })
+    }
+
+    /// 切换当前文件的源代码与预览。
+    pub(in crate::app) fn toggle_preview(&mut self) {
+        let Some(doc) = self.editor.active() else {
+            return;
+        };
+        let mode = match doc.preview_mode() {
+            PreviewMode::Preview => PreviewMode::Source,
+            PreviewMode::Source | PreviewMode::Split => PreviewMode::Preview,
+        };
+        self.choose_preview_mode(mode);
+    }
+
+    /// 用户选择以 `mode` 显示当前标签（标签栏右端的三段切换、切换预览的命令）：切换成功时
+    /// 为同类文件记住该方式，之后打开的同类文件按它显示，下次启动沿用。
+    pub(in crate::app) fn choose_preview_mode(&mut self, mode: PreviewMode) {
+        if !self.preview_switch_available() {
+            return;
+        }
+        self.set_preview_mode(mode);
+        let Some(doc) = self.editor.active().filter(|d| d.preview_mode() == mode) else {
+            return;
+        };
+        let Some(kind) = doc.preview_kind() else {
+            return;
+        };
+        self.editor.set_preview_default(kind, mode);
+        let saved = match mode {
+            PreviewMode::Source if matches!(kind, PreviewKind::Mermaid | PreviewKind::Base) => {
+                Some("source")
+            }
+            PreviewMode::Source => None,
+            PreviewMode::Split => Some("split"),
+            PreviewMode::Preview => Some("preview"),
+        };
+        let key = preview_key(kind).to_owned();
+        self.update_state(|state| match saved {
+            Some(mode) => _ = state.preview_modes.insert(key, mode.to_owned()),
+            None => _ = state.preview_modes.remove(&key),
+        });
+    }
+
+    /// 打开 Markdown 始终进入可编辑的排版视图；其他类型沿用上次的选择。
+    pub(crate) fn apply_preview_state(editor: &mut Editor, state: &State) {
+        editor.apply_preview_defaults(|kind| {
+            let saved = state.preview_modes.get(preview_key(kind));
+            match (kind, saved.map(String::as_str)) {
+                (PreviewKind::Markdown, _)
+                | (PreviewKind::Mermaid | PreviewKind::Base, None)
+                | (_, Some("preview")) => PreviewMode::Preview,
+                (_, Some("split")) => PreviewMode::Split,
+                _ => PreviewMode::Source,
+            }
+        });
+    }
+}
+
+/// 图片光栅化的结果：整张图为 `size` 时自 `origin` 起的部分。
+pub(crate) struct Raster {
+    /// 这一部分的像素。
+    pub(crate) pixels: Pixels,
+    /// 光栅化时整张图的大小（宽、高，物理像素）。
+    pub(crate) size: (u32, u32),
+    /// `pixels` 的左上角在整张图中的位置（物理像素）。
+    pub(crate) origin: (u32, u32),
+}
+
+/// 按显示大小光栅化的图片缓存：缩小后的位图，或 SVG 可见的部分。
+///
+/// 大小有上限：位图不超过解码后保留的像素；SVG 的 `sharp` 不超过预览区域加四周多绘制的宽度，
+/// `base` 的长边不超过固定的上限。显示大小不小于保留的像素的位图直接取样绘制，不使用缓存
+/// （见 `view::editor::picture`）。
+pub(crate) struct PictureCache {
+    /// 图片所属的文档。
+    pub(crate) doc: DocumentId,
+    /// 缩放前的原图。
+    pub(crate) picture: Arc<Picture>,
+    /// 按显示大小光栅化的部分；SVG 尚未绘制完成时为 `None`。
+    pub(crate) sharp: Option<Raster>,
+    /// SVG 整张图的低分辨率位图：`sharp` 尚未覆盖的位置（缩放、平移之后）先放大显示它，
+    /// 不留空白。位图不使用。
+    pub(crate) base: Option<Pixels>,
+}
+
+/// 返回 `state.json` 中记录种类 `kind` 显示方式的键。
+fn preview_key(kind: PreviewKind) -> &'static str {
+    match kind {
+        PreviewKind::Svg => "svg",
+        PreviewKind::Markdown => "markdown",
+        PreviewKind::Table => "table",
+        PreviewKind::Json => "json",
+        PreviewKind::Mermaid => "mermaid",
+        PreviewKind::Base => "base",
+    }
+}
+
+#[cfg(test)]
+mod tests;

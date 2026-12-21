@@ -1,0 +1,9 @@
+[Desktop Entry]
+Name=Momark
+Comment=Open momark:// links in Momark
+Exec=momark %u
+Icon=momark
+Type=Application
+NoDisplay=true
+Terminal=false
+MimeType=x-scheme-handler/momark;

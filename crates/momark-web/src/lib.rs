@@ -1,0 +1,224 @@
+//! Momark 网页端 WebAssembly 入口：管理字体注册、内存示例工作区与 `MomarkWasm` 画布实例。
+
+pub mod demo;
+
+#[cfg(target_arch = "wasm32")]
+use momark_app::WebApp;
+#[cfg(target_arch = "wasm32")]
+use momark_render::WebFontRole;
+#[cfg(target_arch = "wasm32")]
+use wasm_bindgen::prelude::*;
+
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen]
+extern "C" {
+    #[wasm_bindgen(js_namespace = console, js_name = error)]
+    fn console_error(s: &str);
+}
+
+#[cfg(target_arch = "wasm32")]
+fn install_panic_hook() {
+    static HOOK: std::sync::Once = std::sync::Once::new();
+    HOOK.call_once(|| {
+        std::panic::set_hook(Box::new(|info| {
+            console_error(&format!("momark-web panic: {info}"));
+        }));
+    });
+}
+
+/// 向底层 `momark-render` 字体系统注册一枚由前端加载的 TTF/OTF 字体字节流。
+///
+/// `role` 支持 `"ui"`、`"ui-bold"`、`"ui-italic"`、`"mono"`、`"mono-bold"`、`"mono-italic"`、
+/// `"cjk"`、`"math"`。
+///
+/// # Errors
+///
+/// 当 `role` 未知或字体二进制为空时返回 `JsValue` 错误。
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen]
+pub fn register_font(role: &str, bytes: &[u8]) -> Result<(), JsValue> {
+    if bytes.is_empty() {
+        return Err(JsValue::from_str("empty font buffer"));
+    }
+    let parsed = match role {
+        "ui" => WebFontRole::Ui,
+        "ui-bold" => WebFontRole::UiBold,
+        "ui-italic" => WebFontRole::UiItalic,
+        "mono" => WebFontRole::Mono,
+        "mono-bold" => WebFontRole::MonoBold,
+        "mono-italic" => WebFontRole::MonoItalic,
+        "cjk" => WebFontRole::FallbackCjk,
+        "math" => WebFontRole::Math,
+        _ => return Err(JsValue::from_str("unknown web font role")),
+    };
+    momark_render::register_web_font(parsed, bytes.to_vec());
+    Ok(())
+}
+
+/// 面向浏览器的 Momark 离屏应用句柄。
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen]
+pub struct MomarkWasm {
+    inner: WebApp,
+}
+
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen]
+impl MomarkWasm {
+    /// 初始化内存示例工作区并创建指定尺寸、缩放倍率、明暗主题与语言版本的 Momark 实例。
+    ///
+    /// # Errors
+    ///
+    /// 离屏渲染器初始化失败时返回错误消息。
+    #[wasm_bindgen(constructor)]
+    pub fn new(
+        width: u32,
+        height: u32,
+        scale: f64,
+        dark: bool,
+        locale: &str,
+    ) -> Result<MomarkWasm, JsValue> {
+        install_panic_hook();
+        let (root, initial) = demo::seed_demo_workspace(locale);
+        let inner = WebApp::new(width, height, scale, dark, locale, root, initial)
+            .map_err(|err| JsValue::from_str(&err))?;
+        Ok(Self { inner })
+    }
+
+    /// 调整画布逻辑尺寸与设备像素比。
+    pub fn resize(&mut self, width: u32, height: u32, scale: f64) {
+        self.inner.resize(width, height, scale);
+    }
+
+    /// 渲染当前帧并返回 RGBA8 像素数组，供 HTML5 Canvas `ImageData` 直接呈现。
+    pub fn paint_rgba(&mut self) -> Vec<u8> {
+        self.inner.paint_rgba().to_vec()
+    }
+
+    /// 仅当需要重绘时更新内部 RGBA8 像素缓冲，避免空闲帧和无效悬停拷贝整屏像素。
+    pub fn render_if_dirty(&mut self) -> bool {
+        self.inner.render_if_dirty()
+    }
+
+    /// 返回内部 RGBA8 像素缓冲在 Wasm 线性内存中的字节偏移，供 JS 零拷贝构造 `ImageData`。
+    pub fn rgba_ptr(&self) -> *const u8 {
+        self.inner.rgba_ptr()
+    }
+
+    /// 返回内部 RGBA8 像素缓冲的字节长度。
+    pub fn rgba_len(&self) -> usize {
+        self.inner.rgba_len()
+    }
+
+    /// 返回当前物理像素宽度。
+    pub fn pixel_width(&self) -> u32 {
+        self.inner.pixel_width()
+    }
+
+    /// 返回当前物理像素高度。
+    pub fn pixel_height(&self) -> u32 {
+        self.inner.pixel_height()
+    }
+
+    /// 转发鼠标或触摸指针移动（逻辑像素）。
+    pub fn pointer_move(&mut self, x: f64, y: f64) {
+        self.inner.pointer_move(x, y);
+    }
+
+    /// 通知画布指针离开。
+    pub fn pointer_leave(&mut self) {
+        self.inner.pointer_leave();
+    }
+
+    /// 转发鼠标按下。
+    pub fn pointer_down(&mut self, button: u8, x: f64, y: f64) {
+        self.inner.pointer_down(button, x, y);
+    }
+
+    /// 转发鼠标松开。
+    pub fn pointer_up(&mut self, button: u8, x: f64, y: f64) {
+        self.inner.pointer_up(button, x, y);
+    }
+
+    /// 转发滚轮/触控板滚动增量（物理像素）。
+    pub fn wheel(&mut self, dx: f64, dy: f64) {
+        self.inner.wheel(dx, dy);
+    }
+
+    /// 转发键盘按下事件。
+    #[allow(clippy::too_many_arguments)]
+    pub fn key_down(
+        &mut self,
+        key: &str,
+        code: &str,
+        text: &str,
+        shift: bool,
+        ctrl: bool,
+        alt: bool,
+        meta: bool,
+        repeat: bool,
+    ) {
+        self.inner
+            .key_down(key, code, text, shift, ctrl, alt, meta, repeat);
+    }
+
+    /// 转发输入法提交文字。
+    pub fn ime_commit(&mut self, text: &str) {
+        self.inner.ime_commit(text);
+    }
+
+    /// 转发输入法组字预览文字。
+    pub fn ime_preedit(&mut self, text: &str) {
+        self.inner.ime_preedit(text);
+    }
+
+    /// 注入剪贴板文本并执行粘贴。
+    pub fn paste_text(&mut self, text: &str) {
+        self.inner.paste_text(text);
+    }
+
+    /// 推进应用定时状态与动画，返回建议下次唤醒毫秒数（`0` 表示立即重绘，`-1` 表示空闲）。
+    pub fn tick(&mut self) -> i32 {
+        self.inner.tick()
+    }
+
+    /// 返回是否需要立刻重绘。
+    pub fn needs_redraw(&self) -> bool {
+        self.inner.needs_redraw()
+    }
+
+    /// 打开设置浮层并直接切换到「连接 Agent」页。
+    pub fn open_settings_agent(&mut self) {
+        self.inner.open_settings_agent();
+    }
+
+    /// 关闭设置浮层。
+    pub fn close_settings(&mut self) {
+        self.inner.close_settings();
+    }
+
+    /// 切换深色或浅色外观。
+    pub fn set_dark(&mut self, dark: bool) {
+        self.inner.set_dark(dark);
+    }
+
+    /// 切换界面语言并更新内存工作区文本。
+    pub fn set_locale(&mut self, locale: &str) {
+        self.inner.set_locale(locale);
+    }
+
+    /// 取出待同步至浏览器系统剪贴板的文本。
+    pub fn take_clipboard(&mut self) -> Option<String> {
+        self.inner.take_clipboard()
+    }
+
+    /// 取出待在浏览器新标签页打开的外部 URL。
+    pub fn take_open_url(&mut self) -> Option<String> {
+        self.inner.take_open_url()
+    }
+
+    /// 返回当前光标对应的 CSS 名称。
+    pub fn cursor_css(&self) -> String {
+        self.inner.cursor_css().to_owned()
+    }
+}

@@ -1,0 +1,38 @@
+schema_version = 1
+id = "example.hello-wasm"
+name = "示例 · Wasm 插件模板"
+version = "0.1.0"
+author = "example"
+description = "演示墨记 L1 WebAssembly 插件：字数统计、插入 Frontmatter 与自定义 badge 围栏 SVG 卡片。"
+tags = ["示例", "模板", "wasm"]
+
+[[contributes.commands]]
+id = "word-stats"
+title = "统计字数（示例 Wasm）"
+category = "示例"
+runner = { kind = "wasm", program = "plugin.wasm" }
+
+[[contributes.commands]]
+id = "insert-frontmatter"
+title = "插入文档属性头（示例 Wasm）"
+category = "示例"
+runner = { kind = "wasm", program = "plugin.wasm" }
+
+[[contributes.fence_renderers]]
+id = "badge-card"
+langs = ["badge"]
+title = "徽章卡片（badge）"
+runner = { kind = "wasm", program = "plugin.wasm" }
+
+[contributes.configuration]
+title = "示例插件设置"
+
+[contributes.configuration.properties.prefix]
+type = "string"
+title = "提示前缀"
+description = "统计结果提示语的前缀文字"
+default = "统计"
+
+[permissions]
+document = "write"
+storage = true

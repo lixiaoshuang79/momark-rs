@@ -1,0 +1,355 @@
+//! 文件安全检查与对比度诊断。
+
+use std::path::{Component, PathBuf};
+#[cfg(not(target_arch = "wasm32"))]
+use std::{fs, io::Read, path::Path};
+
+use serde::Serialize;
+
+use crate::{Rgba, Theme, ThemeVariant};
+
+/// 一项渲染颜色组合的实测对比度。
+#[derive(Debug, Serialize)]
+pub struct ContrastRatio {
+    /// 明暗变体。
+    pub variant: &'static str,
+    /// 检查的颜色组合。
+    pub pair: String,
+    /// 实测比率。
+    pub ratio: f32,
+    /// 最低可接受比率。
+    pub minimum: f32,
+}
+
+/// 目录与渲染属性的校验报告。
+#[derive(Debug, Default, Serialize)]
+pub struct Diagnostics {
+    /// 阻止加载或安装的错误。
+    pub errors: Vec<String>,
+    /// 不影响加载的改进建议。
+    pub warnings: Vec<String>,
+    /// 各项对比度及其要求。
+    pub contrast_ratios: Vec<ContrastRatio>,
+}
+
+impl Diagnostics {
+    /// 是否无阻止加载的错误。
+    pub fn passed(&self) -> bool {
+        self.errors.is_empty()
+    }
+}
+
+pub(crate) fn font_relative(src: &str) -> Result<PathBuf, String> {
+    let path = relative(src)?;
+    let valid_ext = path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
+        ["ttf", "otf", "ttc"]
+            .iter()
+            .any(|ext| e.eq_ignore_ascii_case(ext))
+    });
+    if !valid_ext {
+        return Err(format!("{src}: expected .ttf, .otf or .ttc"));
+    }
+    Ok(path)
+}
+
+fn relative(src: &str) -> Result<PathBuf, String> {
+    let path = PathBuf::from(src);
+    if src.is_empty()
+        || src.contains(['\\', ':', '\0'])
+        || src.split('/').any(|s| matches!(s, "" | "." | ".."))
+        || path
+            .components()
+            .any(|part| !matches!(part, Component::Normal(_)))
+    {
+        return Err(format!("{src}: expected a safe package-relative path"));
+    }
+    Ok(path)
+}
+
+/// 检查两个变体的可读性。背景色依照渲染顺序合成到窗口底色上。
+pub fn validate(theme: &Theme) -> Diagnostics {
+    let mut result = Diagnostics::default();
+    for (name, variant) in [("light", &theme.light), ("dark", &theme.dark)] {
+        if let Some(variant) = variant {
+            validate_variant(&mut result, name, variant);
+        }
+    }
+    if theme
+        .meta
+        .description
+        .as_deref()
+        .is_none_or(|s| s.trim().is_empty())
+    {
+        result
+            .warnings
+            .push("description: add a short description".to_owned());
+    }
+    result
+}
+
+fn validate_variant(d: &mut Diagnostics, name: &'static str, variant: &ThemeVariant) {
+    let p = &variant.palette;
+    let canvas = if p.dark { crate::BLACK } else { crate::WHITE };
+    let frame = p.frame_bg.over(canvas);
+    let editor = p.editor_bg.over(frame);
+    let sidebar = p.sidebar_bg.over(frame);
+    let ratio = |fg: Rgba, bg: Rgba| fg.over(bg).contrast(bg);
+    let mut check = |pair: &str, fg: Rgba, bg: Rgba, minimum: f32| {
+        let ratio = ratio(fg, bg);
+        if ratio < minimum {
+            d.errors.push(format!(
+                "{name}.{pair}: contrast {ratio:.3}:1 < {minimum}:1"
+            ));
+        }
+        d.contrast_ratios.push(ContrastRatio {
+            variant: name,
+            pair: pair.to_owned(),
+            ratio,
+            minimum,
+        });
+    };
+    check("text/editor_bg", p.text, editor, 4.5);
+    check("text_muted/editor_bg", p.text_muted, editor, 4.5);
+    check(
+        "link/editor_bg",
+        variant.colors.link.unwrap_or(p.accent),
+        editor,
+        4.5,
+    );
+    check(
+        "text_on_accent/accent_fill",
+        p.text_on_accent,
+        p.accent_fill.over(editor),
+        4.5,
+    );
+    check("text/selection", p.text, p.selection.over(editor), 3.0);
+    check("text/sidebar_bg", p.text, sidebar, 4.5);
+    for (field, foreground) in [
+        ("text", p.syntax_text),
+        ("keyword", p.syntax_keyword),
+        ("builtin", p.syntax_builtin),
+        ("string", p.syntax_string),
+        ("number", p.syntax_number),
+        ("comment", p.syntax_comment),
+        ("function", p.syntax_function),
+        ("decorator", p.syntax_decorator),
+        ("property", p.syntax_property),
+    ] {
+        check(
+            &format!("syntax.{field}/editor_bg"),
+            foreground,
+            editor,
+            if field == "comment" { 3.5 } else { 4.5 },
+        );
+    }
+    for (i, &fg) in p.ansi.iter().enumerate() {
+        if i != if p.dark { 0 } else { 15 } {
+            check(&format!("ansi[{i}]/editor_bg"), fg, editor, 3.0);
+        }
+    }
+    let body = ratio(p.text, editor);
+    if (4.5..7.0).contains(&body) {
+        d.warnings.push(format!(
+            "{name}.text/editor_bg: {body:.2}:1; aim for at least 7:1 for long-form reading"
+        ));
+    }
+    let brightness = editor.luminance();
+    if brightness <= 0.005 || brightness >= 0.97 {
+        d.warnings
+            .push(format!("{name}.editor_bg: near pure black or white"));
+    }
+}
+
+/// 判断 ID 是否可作为外部主题加载。官方示例是保留命名空间中的可安装主题。
+pub fn installable_id(id: &str) -> bool {
+    !id.starts_with("momark.") || matches!(id, "momark.han" | "momark.ash")
+}
+
+/// 判断主题 id 是否精确命中墨记招牌外观（浅色/深色）。
+///
+/// 内置预设主题（`momark.day`、`momark.ink` 等）如今与招牌外观共用同一个 `momark.` 产品
+/// 命名空间前缀，不能再按前缀判断「是不是墨记主题」——只有这两套 id 才是真正的墨记外观，
+/// 其余预设仍要走配色派生的通用路径。
+///
+/// 同时接受 `ThemeEntry` 的两套等价标识：配置文件里持久化的连字符 `id`（如
+/// `momark-light`，[`theme_index`] 按它查内置主题，迁移工具也写这个格式）和内部 `Theme`
+/// 模型用的带命名空间 `canonical_id`（如 `momark.light`，[`Theme::builtin`] 写入
+/// `meta.id`）——两者指向同一个主题条目，调用方按场景传哪种都认得出来。
+pub fn is_signature_id(id: &str) -> bool {
+    matches!(
+        id,
+        "momark.light" | "momark.dark" | "momark-light" | "momark-dark"
+    )
+}
+
+/// 读取并检查主题目录，返回通过检查的主题及诊断报告。
+#[cfg(not(target_arch = "wasm32"))]
+pub fn load_dir(path: &Path) -> (Option<Theme>, Diagnostics) {
+    match read_package(path) {
+        Ok((theme, warnings)) => {
+            let mut diagnostics = validate(&theme);
+            diagnostics.warnings.extend(warnings);
+            (diagnostics.passed().then_some(theme), diagnostics)
+        }
+        Err(error) => (
+            None,
+            Diagnostics {
+                errors: vec![error],
+                ..Diagnostics::default()
+            },
+        ),
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[allow(
+    clippy::disallowed_methods,
+    reason = "compare canonical paths without adding a configuration dependency"
+)]
+fn read_package(path: &Path) -> Result<(Theme, Vec<String>), String> {
+    use crate::{
+        FontAsset,
+        manifest::{FontStyle, resolve},
+        parse_manifest,
+    };
+
+    const PACKAGE_MAX: u64 = 20 * 1024 * 1024;
+    const FONT_MAX: u64 = 8 * 1024 * 1024;
+    const MAX_PACKAGE_ENTRIES: usize = 256;
+    const MAX_PACKAGE_DEPTH: usize = 8;
+    let io = |p: &Path, e: std::io::Error| format!("{}: {e}", p.display());
+    let root = fs::symlink_metadata(path).map_err(|e| io(path, e))?;
+    if !root.is_dir() || root.file_type().is_symlink() {
+        return Err(format!(
+            "{}: expected a directory without symbolic links",
+            path.display()
+        ));
+    }
+    let root = fs::canonicalize(path).map_err(|e| io(path, e))?;
+    let mut pending = vec![(root.clone(), 0usize)];
+    let mut total = 0u64;
+    let mut entries = 0usize;
+    while let Some((dir, depth)) = pending.pop() {
+        for entry in fs::read_dir(&dir).map_err(|e| io(&dir, e))? {
+            entries += 1;
+            if entries > MAX_PACKAGE_ENTRIES {
+                return Err("theme package exceeds 256 entries".to_owned());
+            }
+            let entry = entry.map_err(|e| io(&dir, e))?;
+            let target = entry.path();
+            let info = fs::symlink_metadata(&target).map_err(|e| io(&target, e))?;
+            if info.file_type().is_symlink() {
+                return Err(format!(
+                    "{}: symbolic links and special files are prohibited",
+                    target.display()
+                ));
+            }
+            if info.is_dir() {
+                if depth + 1 > MAX_PACKAGE_DEPTH {
+                    return Err("theme package exceeds maximum directory depth".to_owned());
+                }
+                pending.push((target, depth + 1));
+            } else if info.is_file() {
+                let font = target
+                    .extension()
+                    .and_then(|ext| ext.to_str())
+                    .is_some_and(|ext| {
+                        ["ttf", "otf", "ttc"]
+                            .iter()
+                            .any(|kind| ext.eq_ignore_ascii_case(kind))
+                    });
+                if font && info.len() > FONT_MAX {
+                    return Err(format!("{}: font exceeds 8 MiB", target.display()));
+                }
+                total = total.saturating_add(info.len());
+                if total > PACKAGE_MAX {
+                    return Err("theme package exceeds 20 MiB".to_owned());
+                }
+            } else {
+                return Err(format!(
+                    "{}: symbolic links and special files are prohibited",
+                    target.display()
+                ));
+            }
+        }
+    }
+
+    let manifest = root.join("theme.toml");
+    if !fs::symlink_metadata(&manifest)
+        .map_err(|e| io(&manifest, e))?
+        .is_file()
+    {
+        return Err("theme.toml: expected a regular file".to_owned());
+    }
+    let file = fs::File::open(&manifest).map_err(|e| io(&manifest, e))?;
+    let mut source = String::new();
+    file.take(PACKAGE_MAX + 1)
+        .read_to_string(&mut source)
+        .map_err(|e| io(&manifest, e))?;
+    if source.len() as u64 > PACKAGE_MAX {
+        return Err("theme.toml exceeds 20 MiB".to_owned());
+    }
+    let (mut theme, fonts) =
+        resolve(parse_manifest(&source).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    if path.file_name().and_then(|s| s.to_str()) != Some(&theme.meta.id)
+        && root.file_name().and_then(|s| s.to_str()) != Some(&theme.meta.id)
+    {
+        return Err("id: must match the package directory name".to_owned());
+    }
+    if !installable_id(&theme.meta.id) {
+        return Err("id: the momark.* namespace is reserved".to_owned());
+    }
+    let mut warnings = Vec::new();
+    if !root.join("cover.webp").is_file() {
+        warnings.push("cover.webp: add a preview image".to_owned());
+    }
+    for font in fonts {
+        let relative_font = font_relative(&font.src)?;
+        let file = root.join(relative_font);
+        let metadata = fs::symlink_metadata(&file).map_err(|e| io(&file, e))?;
+        let canonical = fs::canonicalize(&file).map_err(|e| io(&file, e))?;
+        if !metadata.is_file() || canonical != file || !canonical.starts_with(&root) {
+            return Err(format!(
+                "{}: expected a regular font inside the package",
+                font.src
+            ));
+        }
+        if metadata.len() > FONT_MAX {
+            return Err(format!("{}: font exceeds 8 MiB", font.src));
+        }
+        if let Some(license) = font.license.filter(|s| !s.trim().is_empty()) {
+            let extension = Path::new(&license).extension().and_then(|s| s.to_str());
+            let looks_like_path = license.contains(['/', '\\', ':'])
+                || license.starts_with('.')
+                || extension.is_some_and(|s| {
+                    ["txt", "md", "rst", "html"]
+                        .iter()
+                        .any(|ext| ext.eq_ignore_ascii_case(s))
+                });
+            if looks_like_path {
+                let license = root.join(relative(&license)?);
+                let license_meta = fs::symlink_metadata(&license).map_err(|e| io(&license, e))?;
+                let license_canonical = fs::canonicalize(&license).map_err(|e| io(&license, e))?;
+                if !license_meta.is_file()
+                    || license_meta.file_type().is_symlink()
+                    || license_canonical != license
+                    || !license_canonical.starts_with(&root)
+                {
+                    return Err(format!(
+                        "{}: expected a regular license file inside the package",
+                        license.display()
+                    ));
+                }
+            }
+        } else {
+            warnings.push(format!("fonts.license: {} has no license", font.src));
+        }
+        theme.fonts.assets.push(FontAsset {
+            family: font.family,
+            path: canonical,
+            weight: font.weight.unwrap_or(400),
+            italic: matches!(font.style, Some(FontStyle::Italic)),
+        });
+    }
+    Ok((theme, warnings))
+}

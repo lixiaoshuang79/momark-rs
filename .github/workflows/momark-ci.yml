@@ -1,0 +1,27 @@
+# 墨记原生版 CI：测试、打包、性能基准（超出 scripts/bench/budget.json 即失败）。
+name: momark-ci
+on:
+  push:
+    branches: [main]
+  pull_request:
+jobs:
+  macos:
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: 工具链（rust-toolchain.toml 指定版本）
+        run: rustup show
+      - name: 测试
+        run: cargo test -p momark-app -p momark-markdown -p momark-typeset -p momark-theme -p momark-ext -p momark-plugins -p momark-annotations -p momark-migrate
+      - name: 打包
+        run: scripts/bundle-mac.sh
+      - name: 性能基准
+        run: python3 -I scripts/bench/momark-bench.py --out bench-results.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: momark-macos
+          path: |
+            bench-results.json
+            dist/*.zip

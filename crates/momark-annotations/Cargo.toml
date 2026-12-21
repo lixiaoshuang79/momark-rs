@@ -1,0 +1,18 @@
+[package]
+name = "momark-annotations"
+description = "墨记标注插件的数据与锚定内核：与 1.x 标注 JSON 完全兼容的数据模型、落盘与合并、锚点提取与重定位。不依赖界面。"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+pulldown-cmark.workspace = true
+
+[lints]
+workspace = true

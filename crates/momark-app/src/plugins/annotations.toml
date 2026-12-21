@@ -1,0 +1,27 @@
+schema_version = 1
+id = "momark.annotations"
+name = "标注"
+version = "1.0.0"
+author = "墨记"
+description = "给正文加标注与常用语，标注面板与历史对比；与墨记 1.x 的标注数据互通。"
+tags = ["标注", "审阅"]
+
+[[contributes.panels]]
+id = "annotations"
+title = "标注"
+location = "right"
+icon = "note"
+runner = { kind = "builtin", program = "annotations" }
+
+[[contributes.context_actions]]
+id = "annotate"
+title = "添加标注"
+requires_selection = true
+key = "cmd-shift-m"
+runner = { kind = "builtin", program = "annotations" }
+
+[permissions]
+document = "read"
+sidecar = true
+decorations = true
+storage = true

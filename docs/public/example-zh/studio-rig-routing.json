@@ -1,0 +1,85 @@
+{
+  "studio": {
+    "name": "Northbridge Sound Lab",
+    "roomDimensionsMeters": [4.8, 3.7, 2.8],
+    "schroederFrequencyHz": 188,
+    "targetCalibrationSpl": 79
+  },
+  "clocking": {
+    "masterClock": "RME SteadyClock FS",
+    "sampleRateHz": 48000,
+    "wordLengthBits": 24,
+    "bufferSamples": 64,
+    "roundTripLatencyMs": 2.92
+  },
+  "interface": {
+    "primary": "RME Babyface Pro FS",
+    "adatExpansion": "Audient ASP880 (8ch Class-A)",
+    "totalInputs": 12,
+    "totalOutputs": 12
+  },
+  "frontEnd": {
+    "microphones": [
+      {
+        "slot": "Ch 1",
+        "model": "Neumann U47 FET / Tube Clone",
+        "pattern": "Cardioid",
+        "phantom48V": true
+      },
+      {
+        "slot": "Ch 2",
+        "model": "Royer R-121 Ribbon",
+        "pattern": "Figure-8",
+        "phantom48V": false
+      },
+      {
+        "slot": "Ch 3",
+        "model": "Shure SM7B",
+        "pattern": "Cardioid",
+        "cloudlifterGainDb": 25
+      }
+    ],
+    "preamps": {
+      "vocalLead": "Neve 1073DPX (1200 Ohm / 300 Ohm tap)",
+      "stereoPair": "API 3124+ Discrete Op-Amp"
+    }
+  },
+  "synthesizers": {
+    "polyphonic": {
+      "model": "Sequential Prophet-6",
+      "midiChannel": 1,
+      "audioReturn": "Line 5-6 (Stereo)"
+    },
+    "fmDigital": {
+      "model": "Yamaha DX7 II-FD",
+      "midiChannel": 2,
+      "audioReturn": "Line 7-8"
+    },
+    "modularCv": {
+      "clockSource": "Expert Sleepers ES-9 DC-Coupled",
+      "pitchStandard": "1V/Octave (A4 = 440 Hz)"
+    }
+  },
+  "monitoring": {
+    "mainNearfields": {
+      "model": "Neumann KH 120 II + KH 750 Sub",
+      "crossoverHz": 80,
+      "triangleMeters": 1.45,
+      "roomCorrection": "MA-1 DSP (±1.8 dB 34 Hz - 18 kHz)"
+    },
+    "headphones": {
+      "openBack": "Sennheiser HD 650 (300 Ohm)",
+      "planar": "Audeze LCD-X",
+      "ampOutputImpedanceOhm": 0.1
+    }
+  },
+  "masterBus": {
+    "eq": "Solid State Logic Fusion Violet (Shelf +2 dB @ 12 kHz)",
+    "compressor": "SSL G-Bus (Ratio 4:1, Attack 30 ms, Auto Release)",
+    "metering": {
+      "standard": "ITU-R BS.1770-4",
+      "targetIntegratedLufs": -14.0,
+      "truePeakCeilingDbtp": -1.0
+    }
+  }
+}

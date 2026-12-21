@@ -1,0 +1,22 @@
+[workspace]
+
+[package]
+name = "momark-plugin-template"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+description = "墨记 L1 WebAssembly 插件开发模板：演示文档命令、私有存储与自定义围栏代码块 SVG 渲染。"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+momark-plugin-sdk = { path = "../../crates/momark-plugin-sdk" }
+serde_json = "1"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"

@@ -1,0 +1,253 @@
+// Assemble all four verified targets, write SHA256SUMS, upload once into a draft release, and
+// publish it unless `--draft` is requested.
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { appendFileSync, createReadStream, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+
+import { extractChangelogSection } from "./check-release.mjs";
+import { releaseAssets, releasePlatforms, requireFile } from "./collect-assets.mjs";
+import { channelOf, releaseAssetUrl } from "./config.mjs";
+import { compareSemver, isPrerelease, parseSemver, workspaceVersion } from "./version.mjs";
+
+// SHA256SUMS uses the GNU coreutils format (`sha256sum -c SHA256SUMS`; on Windows compare with
+// `Get-FileHash <file> -Algorithm SHA256`).
+const CHECKSUMS_FILE = "SHA256SUMS";
+
+function hashFile(path) {
+  return new Promise((resolve, reject) => {
+    const hash = createHash("sha256");
+    createReadStream(path)
+      .on("error", reject)
+      .on("data", (chunk) => hash.update(chunk))
+      .on("end", () => resolve(hash.digest("hex")));
+  });
+}
+
+/** `<hex>  <name>` lines sorted by name; the checksums file never lists itself. */
+function formatChecksums(entries) {
+  const lines = entries
+    .filter(({ name }) => name !== CHECKSUMS_FILE)
+    .map(({ name, sha256 }) => {
+      if (!/^[0-9a-f]{64}$/.test(sha256)) {
+        throw new Error(`${name}: not a SHA-256 digest`);
+      }
+      if (/[\r\n\\]/.test(name)) {
+        throw new Error(`${name}: unsupported character in asset name`);
+      }
+      return { name, line: `${sha256}  ${name}` };
+    })
+    .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+  return lines.map(({ line }) => `${line}\n`).join("");
+}
+
+// Every platform's files must be present, and nothing else.
+function releaseFiles({ version, tag, directory }) {
+  if (tag !== `v${version}`) throw new Error(`Tag ${tag} does not match the VERSION file ${version}`);
+  const files = releasePlatforms.flatMap((platform) => releaseAssets(platform, version).map((spec) => spec.name));
+  for (const name of files) requireFile(join(directory, name));
+  const allowed = new Set([...files, CHECKSUMS_FILE]);
+  for (const name of readdirSync(directory)) {
+    if (!allowed.has(name)) throw new Error(`unexpected release asset: ${name}`);
+  }
+  return files.sort();
+}
+
+async function assembleRelease(options) {
+  const files = releaseFiles(options);
+  const entries = await Promise.all(files.map(async (name) => ({ name, sha256: await hashFile(join(options.directory, name)) })));
+  writeFileSync(join(options.directory, CHECKSUMS_FILE), formatChecksums(entries));
+  return [...files, CHECKSUMS_FILE];
+}
+
+function releaseTagSemver(tagName) {
+  if (typeof tagName !== "string" || !tagName.startsWith("v")) return null;
+  try {
+    const raw = tagName.slice(1);
+    parseSemver(raw);
+    return raw;
+  } catch {
+    return null;
+  }
+}
+
+export function shouldMarkLatest(version, publishedReleases) {
+  if (isPrerelease(version)) return false;
+  for (const item of publishedReleases) {
+    if (!item || item.draft || item.prerelease) continue;
+    const other = releaseTagSemver(item.tag_name);
+    if (other && compareSemver(other, version) > 0) {
+      return false;
+    }
+  }
+  return true;
+}
+
+export function shouldSyncBetaChannel(version, publishedReleases) {
+  const hasNewerPublished = publishedReleases.some((item) => {
+    if (!item || item.draft) return false;
+    const other = releaseTagSemver(item.tag_name);
+    return other !== null && compareSemver(other, version) > 0;
+  });
+  if (hasNewerPublished) return false;
+  if (channelOf(version) === "beta") return true;
+  return publishedReleases.some((item) => !item?.draft && item?.tag_name === "beta");
+}
+
+function syncBetaChannel({ gh, repository, sha, directory, version, existingBetaRelease }) {
+  const feedPaths = releasePlatforms
+    .flatMap((platform) => releaseAssets(platform, version))
+    .filter((asset) => asset.feed)
+    .map((asset) => join(directory, asset.name));
+  let betaRelease = existingBetaRelease;
+  if (!betaRelease) {
+    betaRelease = JSON.parse(gh(["api", "--method", "POST", `repos/${repository}/releases`, "--input", "-"], JSON.stringify({
+      tag_name: "beta",
+      target_commitish: sha,
+      name: "Beta update channel",
+      draft: false,
+      prerelease: true,
+      make_latest: "false",
+      body: "Rolling appcast metadata for Momark beta updates. Download installers from individual versioned releases.",
+    })));
+  } else if (betaRelease.draft || !betaRelease.prerelease) {
+    betaRelease = JSON.parse(gh(["api", "--method", "PATCH", `repos/${repository}/releases/${betaRelease.id}`, "--input", "-"], JSON.stringify({
+      draft: false,
+      prerelease: true,
+      make_latest: "false",
+    })));
+  }
+  gh(["release", "upload", "beta", ...feedPaths, "--repo", repository, "--clobber"]);
+  return betaRelease;
+}
+
+function existingDraft(releases, tag) {
+  const matches = releases.filter((release) => release.tag_name === tag);
+  if (matches.length > 1) throw new Error(`${tag} has multiple releases; remove the duplicate drafts before retrying`);
+  if (matches[0] && !matches[0].draft) throw new Error(`${tag} is already published; refusing to replace its assets`);
+  return matches[0];
+}
+
+const RELEASE_TAG_LINK_RE =
+  /^\[[^\]]+\]\(https:\/\/github\.com\/lixiaoshuang79\/momark-rs\/releases\/tag\/v[^)]+\)$/;
+
+export function formatReleaseChangelog(changelogContent, version) {
+  const section = extractChangelogSection(changelogContent, version);
+  if (section === null) {
+    throw new Error(`CHANGELOG.md is missing heading "## ${version} · YYYY-MM-DD"`);
+  }
+  const filtered = section
+    .split(/\r?\n/)
+    .filter((line) => !RELEASE_TAG_LINK_RE.test(line.trim()))
+    .join("\n")
+    .trim();
+  if (!filtered) {
+    throw new Error(`CHANGELOG.md (${version}) has no release notes content`);
+  }
+  return filtered;
+}
+
+export function releaseNotes(version, { directory = process.cwd(), changelog, zhChangelogUrl } = {}) {
+  const changelogContent = changelog ?? readFileSync(join(directory, "CHANGELOG.md"), "utf8");
+  const notes = formatReleaseChangelog(changelogContent, version);
+  const links = (platform) => Object.fromEntries(releaseAssets(platform, version)
+    .filter((asset) => !asset.feed)
+    .map(({ directory: dir, name }) => [dir, `[${name}](${releaseAssetUrl(version, name)})`]));
+  const arm = links("macos-arm64");
+  const intel = links("macos-x64");
+  const linux = links("linux-x64");
+  const windows = links("windows-x64");
+  const zhLink = zhChangelogUrl ?? `https://github.com/lixiaoshuang79/momark-rs/blob/v${version}/CHANGELOG.zh-CN.md`;
+  return `${notes}
+
+### ⏬ Download
+
+| Platform | Download |
+| --- | --- |
+| macOS · Apple silicon | ${arm.dmg} |
+| macOS · Intel | ${intel.dmg} |
+| Linux · x86_64 | ${linux.appimage}, ${linux.deb}, ${linux.rpm} |
+${linux.arch ? `| Arch Linux · x86_64 | ${linux.arch} |\n` : ""}| Windows · x86_64 | ${windows.nsis} |
+| Windows · x86_64 · MSI | ${windows.msi} |
+| Windows · x86_64 · Portable | ${windows.portable} |
+
+[SHA256SUMS](${releaseAssetUrl(version, CHECKSUMS_FILE)}) lists the installation assets and their checksums.
+
+[简体中文更新日志](${zhLink})
+`;
+}
+
+async function main() {
+  const args = process.argv.slice(2);
+  const value = (flag) => args[args.indexOf(flag) + 1];
+  for (const flag of ["--tag", "--sha", "--dir"]) {
+    if (!args.includes(flag) || !value(flag)) throw new Error(`missing ${flag}`);
+  }
+  const tag = value("--tag");
+  const sha = value("--sha");
+  if (!/^[0-9a-f]{40}$/.test(sha)) throw new Error("--sha must be an immutable Git commit");
+  const repository = process.env.GH_REPO;
+  const directory = value("--dir");
+  const version = workspaceVersion(process.cwd());
+  const files = await assembleRelease({ version, tag, directory });
+  // A dry run exercises manifest/checksum generation without a GitHub write.
+  if (args.includes("--dry-run")) {
+    console.log(files.join("\n"));
+    return;
+  }
+  const gh = (args, input) => execFileSync("gh", args, { encoding: "utf8", input, maxBuffer: 16 * 1024 * 1024 });
+  // Resolve the actual tag, including annotated tags, never a same-named branch.
+  const commit = JSON.parse(gh(["api", `repos/${repository}/commits/${encodeURIComponent(`refs/tags/${tag}`)}`]));
+  if (commit.sha !== sha) throw new Error(`${tag} moved since the build started (${sha} -> ${commit.sha})`);
+  const pages = JSON.parse(gh(["api", `repos/${repository}/releases?per_page=100`, "--paginate", "--slurp"]));
+  const allReleases = pages.flat();
+  let release = existingDraft(allReleases, tag);
+  const unexpected = (release?.assets ?? []).filter(({ name }) => !files.includes(name));
+  if (unexpected.length) {
+    throw new Error(`draft contains assets outside this build; remove or reconcile them before retrying: ${unexpected.map(({ name }) => name).join(", ")}`);
+  }
+  if (!release) {
+    // The tag already exists and was verified above. An explicit target_commitish
+    // can require workflow-write permission, which GITHUB_TOKEN cannot grant.
+    release = JSON.parse(gh(["api", "--method", "POST", `repos/${repository}/releases`, "--input", "-"], JSON.stringify({
+      tag_name: tag, name: tag, draft: true,
+      prerelease: isPrerelease(version), body: releaseNotes(version, { directory: process.cwd() }),
+    })));
+  }
+  gh(["release", "upload", tag, ...files.map((name) => join(directory, name)), "--repo", repository, "--clobber"]);
+  const keepDraft = args.includes("--draft");
+  if (!keepDraft) {
+    const publishedReleases = allReleases.filter((item) => !item.draft && item.tag_name !== tag);
+    release = JSON.parse(gh(["api", "--method", "PATCH", `repos/${repository}/releases/${release.id}`, "--input", "-"], JSON.stringify({
+      draft: false,
+      make_latest: shouldMarkLatest(version, publishedReleases) ? "true" : "false",
+    })));
+    if (shouldSyncBetaChannel(version, publishedReleases)) {
+      const betaRelease = syncBetaChannel({
+        gh,
+        repository,
+        sha,
+        directory,
+        version,
+        existingBetaRelease: allReleases.find((item) => item.tag_name === "beta"),
+      });
+      console.log(`Beta update channel synced: ${betaRelease.html_url}`);
+      if (process.env.GITHUB_STEP_SUMMARY) {
+        appendFileSync(process.env.GITHUB_STEP_SUMMARY, `Beta update channel synced: ${betaRelease.html_url}\n`);
+      }
+    }
+  }
+  const label = keepDraft ? "Draft release ready" : "Release published";
+  console.log(`${label}: ${release.html_url}`);
+  if (process.env.GITHUB_STEP_SUMMARY) {
+    appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${label}: ${release.html_url}\n\nBuilt from ${sha}; uploaded ${files.length} files.\n`);
+  }
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  main().catch((error) => {
+    console.error(error.message);
+    process.exitCode = 1;
+  });
+}

@@ -1,0 +1,440 @@
+//! 滚动的目标：按位置确定滚轮、触控板和触摸惯性滚动的区域，并按区域滚动、限制范围。
+//!
+//! 判断（[`App::scroll_target_at`]）与滚动（[`App::scroll_target_by`]）分开：滚轮过渡和惯性在
+//! 开始时记下目标，此后各帧按记下的目标滚动，不随鼠标的移动改变。
+
+use super::*;
+
+use crate::app::workspace::picker::picker_parts;
+
+/// 滚轮、触控板和触摸惯性滚动的区域。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ScrollTarget {
+    /// 窗口内的提示框打开时不滚动任何内容。
+    Blocked,
+    /// 窗口内的菜单：滚动鼠标所在的一级。
+    Popup,
+    /// 墨记浮动文件抽屉列表。
+    FolderDrawer,
+    /// 设置浮层的分组区；`false` 表示浮层打开而位置不在分组区上，不滚动。
+    Settings(bool),
+    /// 终端查找条；`true` 表示位于输入框上，文字过长时横向滚动输入框。
+    TerminalFind(bool),
+    /// `⌘P` 面板的列表。
+    Picker,
+    /// 编辑区的标签栏。
+    Tabs,
+    /// 文件视图底部的大纲列表。
+    Outline,
+    /// 墨记左侧标题轨。
+    HeadingRail,
+    /// 全局搜索的结果列表。
+    Results,
+    /// 文件树。
+    Tree,
+    /// 终端面板的标签条。
+    TerminalStrip,
+    /// 终端的回滚缓冲，或终端中接收滚轮的程序。
+    Terminal,
+    /// 笔记库主页的卡片网格。
+    Library,
+    /// Markdown 预览。
+    Markdown,
+    /// PDF 预览的缩略图栏。
+    PdfStrip,
+    /// PDF 预览的正文。
+    Pdf,
+    /// 图片预览。
+    Picture,
+    /// 表格预览。
+    Table,
+    /// JSON 结构图（记下当前文档，防止惯性滚动影响其他标签）。
+    Json(DocumentId),
+    /// Obsidian Bases 数据库预览（记下当前文档，防止惯性滚动影响其他标签）。
+    Base(DocumentId),
+    /// 编辑区中显示的文档。
+    Editor(DocumentId),
+    /// 不在任何可滚动的区域上。
+    Nothing,
+}
+
+impl ScrollTarget {
+    /// 是否为滚动后鼠标下方的行随之变化、需要重新判断悬停目标的列表。
+    fn moves_rows(self) -> bool {
+        matches!(
+            self,
+            Self::Picker
+                | Self::Tabs
+                | Self::Outline
+                | Self::HeadingRail
+                | Self::FolderDrawer
+                | Self::Results
+                | Self::Tree
+                | Self::Library
+                | Self::Base(_)
+                | Self::TerminalStrip
+        )
+    }
+}
+
+impl App {
+    /// 返回窗口坐标 (`x`, `y`)（逻辑像素）处的滚动目标。
+    ///
+    /// 只做判断，不改变任何状态。浮层与对话框优先于下方的区域；三栏合并的两侧按中间的文档
+    /// 处理。
+    pub(crate) fn scroll_target_at(&self, x: f32, y: f32) -> ScrollTarget {
+        let l = self.layout;
+        if self.overlays.alert.is_some() {
+            return ScrollTarget::Blocked;
+        }
+        if self.popup().is_some() {
+            return ScrollTarget::Popup;
+        }
+        if self.panels.folder_drawer.open {
+            return if self.panels.folder_drawer.card.contains(x, y) {
+                ScrollTarget::FolderDrawer
+            } else {
+                ScrollTarget::Blocked
+            };
+        }
+        if self.overlays.form_dialog.is_some() {
+            return ScrollTarget::Blocked;
+        }
+        if self.settings.open {
+            return ScrollTarget::Settings(self.settings_layout().body.contains(x, y));
+        }
+        if !self.overlays.picker.open
+            && self
+                .terminal_find_bar()
+                .is_some_and(|bar| bar.contains(x, y))
+        {
+            return ScrollTarget::TerminalFind(self.field_at(x, y) == Some(Focus::TerminalFind));
+        }
+        if self.overlays.picker.open && self.overlays.picker.notebook.is_some() {
+            return if picker_parts(self, l.picker).list.contains(x, y) {
+                ScrollTarget::Picker
+            } else {
+                ScrollTarget::Blocked
+            };
+        }
+        let terminal_header = l.terminal.y + crate::app::terminal::header_height(l.terminal);
+        if self.overlays.picker.open && l.picker.contains(x, y) {
+            ScrollTarget::Picker
+        } else if self.panels.folder_drawer.open && self.panels.folder_drawer.card.contains(x, y) {
+            ScrollTarget::FolderDrawer
+        } else if l.tabs.contains(x, y) {
+            ScrollTarget::Tabs
+        } else if self.outline_shown() && self.outline_list().contains(x, y) {
+            ScrollTarget::Outline
+        } else if l.heading_rail.contains(x, y) {
+            ScrollTarget::HeadingRail
+        } else if self.panel_shown() && l.sidebar.contains(x, y) {
+            ScrollTarget::Results
+        } else if l.sidebar.contains(x, y) || self.in_tree_overflow(x, y) {
+            ScrollTarget::Tree
+        } else if self
+            .terminal_tab_list()
+            .is_some_and(|list| list.contains(x, y))
+            || (l.terminal.contains(x, y) && y < terminal_header)
+        {
+            ScrollTarget::TerminalStrip
+        } else if l.terminal.contains(x, y) {
+            ScrollTarget::Terminal
+        } else if self.library_shown() && l.editor.contains(x, y) {
+            ScrollTarget::Library
+        } else if self.preview.markdown.area.contains(x, y) {
+            ScrollTarget::Markdown
+        } else if self.preview.pdf.strip.contains(x, y) {
+            ScrollTarget::PdfStrip
+        } else if self.preview.pdf.area.contains(x, y) {
+            ScrollTarget::Pdf
+        } else if self.picture_at(x, y) {
+            ScrollTarget::Picture
+        } else if self.table_at(x, y) {
+            ScrollTarget::Table
+        } else if self.json_at(x, y).is_some()
+            && let Some(doc) = self.editor.active()
+        {
+            ScrollTarget::Json(doc.id)
+        } else if self.base_at(x, y).is_some()
+            && let Some(target) = self.base_scroll_target()
+        {
+            target
+        } else if l.editor.contains(x, y)
+            && let Some(doc) = self.editor.active()
+        {
+            ScrollTarget::Editor(doc.id)
+        } else {
+            ScrollTarget::Nothing
+        }
+    }
+
+    /// 按目标 `target` 滚动 `dx`、`dy`（逻辑像素，向右、向下滚动为负）。
+    ///
+    /// `origin` 是确定目标时的位置，用于需要位置的区域（菜单的层级、表格、Markdown 中的宽表格）；
+    /// `shift` 表示竖直滚动按横向处理（按住 `Shift` 转动鼠标滚轮）。滚动后按鼠标的当前位置重新
+    /// 判断悬停目标。
+    pub(crate) fn scroll_target_by(
+        &mut self,
+        target: ScrollTarget,
+        origin: (f32, f32),
+        shift: bool,
+        (dx, dy): (f32, f32),
+    ) {
+        let (x, y) = origin;
+        // 补全列表浮在编辑区之上，滚轮落在列表上时滚动列表。
+        if self.scroll_suggest(origin, dy) {
+            return;
+        }
+        // 可以横向滚动的区域按住 `Shift` 时改为横向滚动；列表仍按竖直方向滚动。
+        let (sx, sy) = if shift { (dy, 0.0) } else { (dx, dy) };
+        // 竖直滚动同样用于横向排列的标签栏、标签条和输入框。
+        let along = if dx.abs() > dy.abs() { dx } else { dy };
+        match target {
+            ScrollTarget::Blocked | ScrollTarget::Settings(false) | ScrollTarget::Nothing => {
+                return;
+            }
+            ScrollTarget::Popup => {
+                // 菜单按鼠标位置选择滚动的层级。
+                let mouse = std::mem::replace(&mut self.pointer.mouse, origin);
+                self.popup_wheel(dy);
+                self.pointer.mouse = mouse;
+            }
+            ScrollTarget::Settings(true) => self.settings_scroll_by(dy),
+            ScrollTarget::TerminalFind(on_field) => {
+                if let Some(find) = self.terminal.find.as_mut().filter(|_| on_field) {
+                    find.field.wheel_scroll(-along);
+                }
+            }
+            ScrollTarget::Picker if self.overlays.picker.places.is_some() => self.step_places(dy),
+            ScrollTarget::Picker if self.overlays.picker.input.is_multiline() => {
+                let view = &mut self.overlays.picker.input.view;
+                view.scroll = (view.scroll - dy).max(0.0);
+            }
+            ScrollTarget::Tabs => self.scroll_pane_by(target, along),
+            ScrollTarget::Tree => self.scroll_pane_by(target, sy),
+            ScrollTarget::TerminalStrip => {
+                let delta = if self.terminal_tab_list().is_some() {
+                    dy
+                } else {
+                    along
+                };
+                self.terminal.strip.wheel(delta);
+            }
+            ScrollTarget::Terminal => self.terminal_wheel(dy),
+            ScrollTarget::Markdown => {
+                // 横向滚动落在比正文宽的表格上时滚动该表格，其余按竖直方向滚动预览。
+                let table = sx != 0.0 && self.scroll_markdown_table(x, y, sx);
+                if !table {
+                    self.scroll_pane_by(target, dy);
+                }
+            }
+            ScrollTarget::PdfStrip => self.scroll_pdf_strip(dy),
+            ScrollTarget::Pdf => self.scroll_pdf_by(sx, sy),
+            ScrollTarget::Picture => self.scroll_picture_by(sx, sy),
+            ScrollTarget::Table => self.scroll_table(sx, sy, origin),
+            ScrollTarget::Json(id) => self.pan_json(id, sx, sy),
+            ScrollTarget::Base(id) => {
+                if self.preview.base.doc == Some(id) {
+                    self.scroll_base(sx, sy);
+                }
+            }
+            ScrollTarget::Editor(id) => self.scroll_editor_by_pixels(id, sx, sy),
+            ScrollTarget::Library
+            | ScrollTarget::Picker
+            | ScrollTarget::Outline
+            | ScrollTarget::HeadingRail
+            | ScrollTarget::FolderDrawer
+            | ScrollTarget::Results => self.scroll_pane_by(target, dy),
+        }
+        if target.moves_rows() {
+            self.set_hover(self.hover_at(self.pointer.mouse.0, self.pointer.mouse.1));
+        }
+        self.request_redraw();
+    }
+
+    pub(crate) fn card_grid_scrollbar(&self) -> Option<(ScrollTarget, Rect, f32, f32)> {
+        use crate::app::workspace::library::Grid;
+        let editor = self.layout.editor;
+        if !self.library_shown() {
+            return None;
+        }
+        let grid = Grid::new(editor, &self.library.cards);
+        let track = grid.scroll_track(editor);
+        let content = grid.content_height(self.library.cards.len());
+        let max = content - track.h;
+        (max > 0.0 && track.w > 0.0 && track.h > 0.0).then(|| {
+            (
+                ScrollTarget::Library,
+                track,
+                self.library.scroll.min(max),
+                content,
+            )
+        })
+    }
+
+    pub(in crate::app) fn card_grid_key(&mut self, key: &winit::keyboard::Key, cmd: bool) -> bool {
+        use winit::keyboard::{Key, NamedKey};
+        if !self.library_shown() {
+            return false;
+        }
+        let grid =
+            crate::app::workspace::library::Grid::new(self.layout.editor, &self.library.cards);
+        let from = self.library.scroll;
+        let end = grid.content_height(self.library.cards.len());
+        let line = self.fonts.line_height * 2.0;
+        let page = grid.body.h * 0.9;
+        let to = match key {
+            Key::Named(NamedKey::Home) => 0.0,
+            Key::Named(NamedKey::End) => end,
+            Key::Named(NamedKey::ArrowUp) => {
+                if cmd {
+                    0.0
+                } else {
+                    from - line
+                }
+            }
+            Key::Named(NamedKey::ArrowDown) => {
+                if cmd {
+                    end
+                } else {
+                    from + line
+                }
+            }
+            Key::Named(NamedKey::PageUp) => from - page,
+            Key::Named(NamedKey::PageDown) => from + page,
+            key if *key == Key::Named(NamedKey::Space) || key == &Key::Character(" ".into()) => {
+                if self.pointer.modifiers.shift_key() {
+                    from - page
+                } else {
+                    from + page
+                }
+            }
+            _ => return false,
+        };
+        self.set_pane_scroll(ScrollTarget::Library, to);
+        self.request_redraw();
+        true
+    }
+
+    /// 位置浮窗按整行滚动 `dy`（逻辑像素），始终只显示完整的行。
+    ///
+    /// 滚动量累计满一行才滚动一行，触控板的小幅滑动不会使行只显示一部分。
+    fn step_places(&mut self, dy: f32) {
+        self.overlays.picker.places_wheel += dy;
+        let steps = (self.overlays.picker.places_wheel / PICKER_ROW).trunc();
+        self.overlays.picker.places_wheel -= steps * PICKER_ROW;
+        let max = (self.pane_max(ScrollTarget::Picker) / PICKER_ROW).ceil() * PICKER_ROW;
+        self.overlays.picker.scroll =
+            (self.overlays.picker.scroll - steps * PICKER_ROW).clamp(0.0, max);
+    }
+
+    /// 把区域 `target` 的滚动位置减少 `delta`（逻辑像素），限制在有效范围内。
+    fn scroll_pane_by(&mut self, target: ScrollTarget, delta: f32) {
+        if let Some(scroll) = self.pane_scroll(target) {
+            self.set_pane_scroll(target, scroll - delta);
+        }
+    }
+
+    /// 返回区域 `target` 的竖直滚动位置（逻辑像素）；`target` 不是只保存一个竖直滚动位置的区域
+    /// （列表、文件树、标签栏、预览），或该区域当前没有内容时返回 `None`。
+    pub(crate) fn pane_scroll(&self, target: ScrollTarget) -> Option<f32> {
+        match target {
+            ScrollTarget::Picker => Some(self.overlays.picker.scroll),
+            ScrollTarget::Tabs => Some(self.tabs.scroll),
+            ScrollTarget::Outline => Some(self.panels.outline.scroll),
+            ScrollTarget::HeadingRail => Some(self.panels.sidebar.heading_rail_scroll),
+            ScrollTarget::FolderDrawer => Some(self.panels.folder_drawer.scroll),
+            ScrollTarget::Results => Some(self.panels.global.scroll),
+            ScrollTarget::Tree => Some(if self.sidebar_flat_list() {
+                self.panels.sidebar.flat_notes.scroll
+            } else {
+                self.panels.tree.scroll
+            }),
+            ScrollTarget::Library if self.library_shown() => Some(self.library.scroll),
+            ScrollTarget::Markdown => self
+                .preview
+                .markdown
+                .doc
+                .map(|_| self.preview.markdown.scroll()),
+            ScrollTarget::Pdf => Some(self.preview.pdf.scroll),
+            ScrollTarget::Base(id) if self.preview.base.doc == Some(id) => self.base_pane_scroll(),
+            _ => None,
+        }
+    }
+
+    /// 返回区域 `target` 的最大竖直滚动位置（逻辑像素），不小于 0。
+    pub(crate) fn pane_max(&self, target: ScrollTarget) -> f32 {
+        let max = match target {
+            ScrollTarget::Picker => {
+                let parts = picker_parts(self, self.picker_rect());
+                parts.content(self.overlays.picker.hits.len()) - parts.list.h
+            }
+            ScrollTarget::Tabs => self.tabs.max_scroll(),
+            ScrollTarget::Outline => self.outline_max_scroll(),
+            ScrollTarget::HeadingRail => self.heading_rail_max_scroll(),
+            ScrollTarget::FolderDrawer => self.folder_drawer_max_scroll(),
+            ScrollTarget::Results => self.results_max_scroll(),
+            ScrollTarget::Tree => {
+                if self.sidebar_flat_list() {
+                    self.flat_notes_max_scroll()
+                } else {
+                    let rows = self.editor.workspace.as_ref().map_or(0, |w| w.rows().len());
+                    self.tree_max_scroll(rows)
+                }
+            }
+            ScrollTarget::Library if self.library_shown() => {
+                let grid = crate::app::workspace::library::Grid::new(
+                    self.layout.editor,
+                    &self.library.cards,
+                );
+                grid.max_scroll(self.library.cards.len())
+            }
+            ScrollTarget::Markdown => self.preview.markdown.max_scroll(),
+            ScrollTarget::Pdf => self.preview.pdf.max_scroll(),
+            ScrollTarget::Base(id) if self.preview.base.doc == Some(id) => self.base_pane_max(),
+            _ => 0.0,
+        };
+        max.max(0.0)
+    }
+
+    /// 把区域 `target` 的竖直滚动位置设为 `scroll`（逻辑像素），限制在 0 到 [`Self::pane_max`]
+    /// 之间。
+    ///
+    /// Markdown 预览分栏显示时，左侧文字随之滚动到对应的位置（见 `App::scroll_markdown_to`）。
+    pub(crate) fn set_pane_scroll(&mut self, target: ScrollTarget, scroll: f32) {
+        let scroll = scroll.clamp(0.0, self.pane_max(target));
+        match target {
+            ScrollTarget::Markdown => self.scroll_markdown_to(scroll),
+            _ => self.set_pane_raw(target, scroll),
+        }
+    }
+
+    /// 把区域 `target` 的竖直滚动位置设为 `scroll`，不限制范围，也不同步其他区域。
+    ///
+    /// 供绘制前换入过渡中的位置、绘制后恢复目标位置使用（见 [`glide`](super::glide)）。
+    pub(crate) fn set_pane_raw(&mut self, target: ScrollTarget, scroll: f32) {
+        match target {
+            ScrollTarget::Picker => self.overlays.picker.scroll = scroll,
+            ScrollTarget::Tabs => self.tabs.scroll = scroll,
+            ScrollTarget::Outline => self.panels.outline.scroll = scroll,
+            ScrollTarget::HeadingRail => self.panels.sidebar.heading_rail_scroll = scroll,
+            ScrollTarget::FolderDrawer => self.panels.folder_drawer.scroll = scroll,
+            ScrollTarget::Results => self.panels.global.scroll = scroll,
+            ScrollTarget::Tree => {
+                if self.sidebar_flat_list() {
+                    self.panels.sidebar.flat_notes.scroll = scroll;
+                } else {
+                    self.panels.tree.scroll = scroll;
+                }
+            }
+            ScrollTarget::Library => self.library.scroll = scroll,
+            ScrollTarget::Markdown => self.preview.markdown.set_scroll(scroll),
+            ScrollTarget::Pdf => self.preview.pdf.scroll = scroll,
+            ScrollTarget::Base(id) if self.preview.base.doc == Some(id) => {
+                self.set_base_pane_scroll(scroll);
+            }
+            _ => {}
+        }
+    }
+}

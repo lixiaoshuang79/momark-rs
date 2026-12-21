@@ -1,0 +1,510 @@
+//! 外观：界面缩放、字体、字号和主题。
+
+use super::*;
+
+impl App {
+    /// 返回界面缩放倍数（配置中的 `ui.zoom` 除以 100，未设置时为 1）。
+    ///
+    /// 独立设置窗口固定保持 1.0，不随主界面缩放变化。
+    pub(crate) fn zoom(&self) -> f32 {
+        if self.settings.standalone {
+            return 1.0;
+        }
+        f32::from(self.config.ui_zoom.unwrap_or(100)) / 100.0
+    }
+
+    /// 把界面缩放倍数交给渲染器和红绿灯；新窗口建好时与缩放改变时调用。
+    pub(in crate::app) fn sync_zoom(&mut self) {
+        let zoom = self.zoom();
+        if let Some(renderer) = &mut self.frame.renderer {
+            renderer.set_zoom(zoom);
+        }
+        #[cfg(target_os = "macos")]
+        if let Some(lights) = &self.link.traffic_lights {
+            lights.set_zoom(f64::from(zoom));
+        }
+        self.ime.last_area = None;
+    }
+
+    /// 按配置应用界面缩放：整个窗口按新的倍数绘制，窗口的物理尺寸不变。
+    ///
+    /// 布局按新的逻辑尺寸重新计算，红绿灯随顶栏的高度重新摆放；编辑区首行不变，滚动位置只限制
+    /// 回有效范围。
+    pub(in crate::app) fn apply_zoom(&mut self) {
+        self.sync_zoom();
+        self.place_traffic_lights();
+        self.relayout();
+        self.clamp_scroll();
+        self.request_redraw();
+    }
+
+    /// 按当前字号重新测量字体度量；字号或字体变化后调用。
+    pub(in crate::app) fn measure_fonts(&mut self) {
+        let Some(renderer) = &self.frame.renderer else {
+            return;
+        };
+        self.metrics.ui = renderer.metrics(FontKind::Ui, self.fonts.ui);
+        self.metrics.mono = renderer.metrics(FontKind::Mono, self.fonts.code);
+        self.metrics.cell = self.metrics.mono.cell;
+        self.metrics.terminal = renderer.metrics(FontKind::Terminal, self.fonts.terminal);
+        self.metrics.terminal_cell = self.metrics.terminal.cell;
+    }
+
+    /// 按配置应用新的字号（逻辑像素）。
+    ///
+    /// 行高、可见行数和行号栏宽度随之变化；滚动位置限制回有效范围，并滚动到光标可见。终端的
+    /// 行列数在下一次排版后随之变化。
+    pub(in crate::app) fn apply_font_sizes(&mut self) {
+        self.fonts = ViewFonts::of(&self.config);
+        self.measure_fonts();
+
+        self.clamp_scroll();
+        self.ensure_caret_visible();
+        self.request_redraw();
+    }
+
+    /// 返回配置中的代码字体、界面字体（固定系统默认）、正文字体和终端字体的列表；未配置时为空。
+    ///
+    /// 未配置时渲染层使用内置的系统字体路径表。终端字体与代码字体相同时同样为空，不重复加载。
+    pub(in crate::app) fn font_specs(&self) -> [Vec<FontSpec>; 9] {
+        self.font_specs_for_theme(&self.active_theme)
+    }
+
+    /// 由候选主题和用户显式设置取预览或应用所需的字体（含 CJK 优先列表）。
+    pub(crate) fn font_specs_for_theme(&self, theme: &momark_theme::Theme) -> [Vec<FontSpec>; 9] {
+        let fonts = &theme.fonts;
+        let themed = |names: &[String], emphasis: bool| {
+            momark_render::theme_font_specs(fonts, names, emphasis)
+        };
+        let terminal = configured_fonts(&self.config.terminal_font);
+        let (editor, mono_cjk) = if self.config.editor_font.is_some() {
+            (configured_fonts(&self.config.editor_font), Vec::new())
+        } else {
+            (themed(&fonts.mono, false), themed(&fonts.mono_cjk, false))
+        };
+        let terminal = if terminal == editor {
+            Vec::new()
+        } else {
+            terminal
+        };
+        // 墨记主题沿用 1.x 的字体栈（tokens.css）：界面与正文 Anthropic Sans，标题 Anthropic Serif，
+        // 中文分别回退苹方与宋体。系统里没有这些字体时渲染层自动退回内置候选。
+        let momark = momark_theme::is_signature_id(&theme.meta.id);
+        let named = |names: &[&str]| -> Vec<FontSpec> {
+            names
+                .iter()
+                .map(|n| FontSpec::Name((*n).to_owned()))
+                .collect()
+        };
+        // 1.x 的 `--font-body` / `--font-display`：随包字体优先（与 1.x 同一批字体文件），其次是系统
+        // 里安装的同名字体，再到随包的 OFL 替代 Geist / Newsreader。
+        let stack = |primary: &str, system: &str, open: &str| -> Vec<FontSpec> {
+            let mut specs: Vec<FontSpec> = bundled_font(primary)
+                .map(FontSpec::Path)
+                .into_iter()
+                .collect();
+            specs.push(FontSpec::Name(system.to_owned()));
+            specs.extend(bundled_font(open).map(FontSpec::Path));
+            specs
+        };
+        let sans = || stack("Anthropic.ttf", MOMARK_SANS, "Geist.ttf");
+        let serif = || stack("AnthropicSerif.ttf", MOMARK_SERIF, "Newsreader.ttf");
+        let (body, body_cjk) = if self.config.markdown_body_font.is_some() {
+            (
+                configured_fonts(&self.config.markdown_body_font),
+                Vec::new(),
+            )
+        } else if momark && fonts.body.is_empty() {
+            (sans(), named(&["PingFang SC"]))
+        } else {
+            (themed(&fonts.body, false), themed(&fonts.body_cjk, false))
+        };
+        let (heading, heading_cjk) = if momark && fonts.heading.is_empty() {
+            (serif(), named(&["Songti SC"]))
+        } else {
+            (
+                themed(&fonts.heading, false),
+                themed(&fonts.heading_cjk, false),
+            )
+        };
+        let ui = if momark {
+            let mut ui = sans();
+            ui.extend(named(&["PingFang SC"]));
+            ui
+        } else {
+            Vec::new()
+        };
+        [
+            editor,
+            ui,
+            body,
+            terminal,
+            heading,
+            themed(&fonts.emphasis, true),
+            body_cjk,
+            heading_cjk,
+            mono_cjk,
+        ]
+    }
+
+    /// 标题字体的光学字号：墨记主题按一级标题实际字号（1.x 由浏览器按字号自动取值）。
+    pub(in crate::app) fn heading_optical_size(&self) -> Option<f32> {
+        momark_theme::is_signature_id(&self.active_theme.meta.id).then(|| {
+            let h1 = self.theme_variant().style.headings[0].scale;
+            (self.markdown_base_size() * h1).round()
+        })
+    }
+
+    /// 返回全部文字的字重（固定为常规 400）。
+    pub(in crate::app) fn font_weight(&self) -> u16 {
+        Config::FONT_WEIGHT
+    }
+
+    /// 返回 Markdown 编辑器正文基准字号（逻辑像素）。
+    ///
+    /// 未设置时跟随主题默认字号（或源码字号按比例推导）。
+    pub(crate) fn markdown_base_size(&self) -> f32 {
+        if self.config.markdown_custom_font_size != Some(false)
+            && let Some(px) = self.config.markdown_font_size
+        {
+            return px
+                .clamp(
+                    *Config::MARKDOWN_FONT_SIZE_RANGE.start(),
+                    *Config::MARKDOWN_FONT_SIZE_RANGE.end(),
+                )
+                .round();
+        }
+        self.theme_variant().style.font_size.unwrap_or_else(|| {
+            (self.fonts.code * crate::app::preview::markdown::laid::BASE_RATIO).round()
+        })
+    }
+
+    /// 返回 Markdown 正文行高倍数；未设置时使用主题默认。
+    pub(crate) fn markdown_line_height(&self) -> f32 {
+        self.config
+            .markdown_line_height
+            .unwrap_or(self.theme_variant().style.line_height)
+    }
+
+    /// 编辑区宽 `area_w` 时正文的最大宽度：设了百分比（且没设固定像素）时按 1.x 的规则
+    /// 取编辑区宽度的百分比，再扣去左右各 32px 内边距；否则同 [`Self::markdown_content_width`]。
+    pub(crate) fn markdown_content_width_in(&self, area_w: f32) -> f32 {
+        if self.config.markdown_content_width.is_none()
+            && let Some(pct) = self.config.markdown_content_width_percent
+        {
+            return (area_w * f32::from(pct) / 100.0 - 64.0).max(200.0);
+        }
+        self.markdown_content_width()
+    }
+
+    /// 返回 Markdown 编辑窗口正文最大宽度（逻辑像素）；未设置时兼容旧配置或使用主题默认。
+    pub(crate) fn markdown_content_width(&self) -> f32 {
+        if let Some(px) = self.config.markdown_content_width {
+            return f32::from(px);
+        }
+        if self.config.markdown_text_width.is_none()
+            && let Some(width) = self.theme_variant().style.content_width
+        {
+            return width.into();
+        }
+        match self.config.markdown_text_width.unwrap_or_default() {
+            momark_config::TextWidth::Standard => crate::app::preview::markdown::laid::MAX_WIDTH,
+            momark_config::TextWidth::Wide => crate::app::preview::markdown::laid::WIDE_WIDTH,
+            momark_config::TextWidth::Full => f32::MAX,
+        }
+    }
+
+    /// 返回 Markdown 正文字间距（em）；未设置时使用主题默认。
+    pub(crate) fn markdown_letter_spacing(&self) -> f32 {
+        self.config
+            .markdown_letter_spacing
+            .unwrap_or(self.theme_variant().style.letter_spacing)
+    }
+
+    /// 返回 Markdown 段落间距（em）；未设置时使用主题默认。
+    pub(crate) fn markdown_paragraph_gap(&self) -> f32 {
+        self.config
+            .markdown_paragraph_spacing
+            .unwrap_or(self.theme_variant().style.paragraph_gap)
+    }
+
+    /// 设置 Markdown 行高并写回配置；`None` 表示自动（跟随主题）。
+    pub(in crate::app) fn set_markdown_line_height(&mut self, value: Option<f32>) {
+        self.config.markdown_line_height = value;
+        self.save_config();
+        self.request_redraw();
+    }
+
+    /// 设置 Markdown 字间距并写回配置；`None` 表示自动（跟随主题）。
+    pub(in crate::app) fn set_markdown_letter_spacing(&mut self, value: Option<f32>) {
+        self.config.markdown_letter_spacing = value;
+        self.save_config();
+        self.request_redraw();
+    }
+
+    /// 设置 Markdown 正文字体大小并写回配置；`None` 表示自动（跟随主题）。
+    pub(in crate::app) fn set_markdown_font_size(&mut self, value: Option<f32>) {
+        self.config.markdown_custom_font_size = None;
+        self.config.markdown_font_size = value;
+        self.save_config();
+        self.request_redraw();
+    }
+
+    /// 设置 Markdown 编辑窗口内容宽度并写回配置；`None` 表示自动（跟随主题）。
+    pub(in crate::app) fn set_markdown_content_width(&mut self, value: Option<u16>) {
+        self.config.markdown_content_width = value;
+        self.config.markdown_text_width = None;
+        self.save_config();
+        self.request_redraw();
+    }
+
+    /// 将 Markdown 编辑窗口内容宽度设为全宽（100%）并写回配置。
+    pub(in crate::app) fn set_markdown_content_width_full(&mut self) {
+        self.config.markdown_content_width = None;
+        self.config.markdown_text_width = Some(momark_config::TextWidth::Full);
+        self.save_config();
+        self.request_redraw();
+    }
+
+    /// 设置 Markdown 段落间距并写回配置；`None` 表示自动（跟随主题）。
+    pub(in crate::app) fn set_markdown_paragraph_spacing(&mut self, value: Option<f32>) {
+        self.config.markdown_paragraph_spacing = value;
+        self.save_config();
+        self.request_redraw();
+    }
+
+    /// 切换底部状态栏显示并写回配置。
+    pub(in crate::app) fn toggle_status_bar(&mut self) {
+        self.settings_toggle(crate::layout::Setting::StatusBar);
+    }
+
+    /// 应用主题选择：`Auto` 交由系统决定，`Dark`、`Light` 固定为指定外观。
+    pub(in crate::app) fn apply_theme(&mut self, choice: ThemeChoice) {
+        self.theme_choice = choice;
+        // 同步窗口外观：系统菜单、提示框和面板按窗口外观显示深浅，需与界面配色一致。
+        if let Some(window) = &self.window.handle {
+            window.set_theme(forced_theme(&choice));
+        }
+
+        match choice {
+            ThemeChoice::Auto => {
+                // 改为跟随系统：先查询一次当前外观，此后系统切换外观时会收到 `ThemeChanged`。
+                let dark = self
+                    .window
+                    .handle
+                    .as_ref()
+                    .and_then(|w| w.theme())
+                    .map_or(self.palette.dark, |theme| theme != Theme::Light);
+                self.set_theme(if dark { Theme::Dark } else { Theme::Light });
+            }
+            ThemeChoice::Dark => self.set_theme(Theme::Dark),
+            ThemeChoice::Light => self.set_theme(Theme::Light),
+        }
+    }
+
+    /// 返回为某个外观配置的主题 ID。
+    pub(crate) fn configured_theme(&self, dark: bool) -> Option<&str> {
+        let id = if dark {
+            self.config.dark_theme.as_deref()
+        } else {
+            self.config.light_theme.as_deref()
+        };
+        id.filter(|id| *id != "same-as-light")
+    }
+
+    /// 选择对应外观的配色和排版数据；若存在匹配的临时随机预览主题则优先应用。
+    pub(in crate::app) fn select_theme(&mut self, dark: bool) {
+        let chosen = self
+            .theme_preview
+            .as_ref()
+            .filter(|preview| preview.variant(dark).is_some())
+            .cloned()
+            .unwrap_or_else(|| self.themes.select(self.configured_theme(dark), dark));
+        let Some(variant) = chosen.variant(dark) else {
+            return;
+        };
+        if self.palette.dark != dark || self.active_theme.as_ref() != chosen.as_ref() {
+            self.palette = Palette(variant.palette);
+            self.ui_tokens = UiTokens::for_theme(&chosen.meta.id, &self.palette);
+            self.active_theme = chosen;
+            self.theme_rev = self.theme_rev.wrapping_add(1);
+            self.preview.markdown.memo = momark_typeset::Memo::default();
+        }
+    }
+
+    /// 采用另一窗口传来的随机预览主题并刷新当前外观。
+    pub(crate) fn adopt_theme_preview(
+        &mut self,
+        preview: Option<std::sync::Arc<momark_theme::Theme>>,
+    ) {
+        self.theme_preview = preview;
+        self.set_theme(if self.palette.dark {
+            Theme::Dark
+        } else {
+            Theme::Light
+        });
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(in crate::app) fn reload_themes(&mut self) {
+        let errors = self.themes.reload();
+        for (_, error) in &errors {
+            eprintln!("{error}");
+        }
+        if let Some(id) = self.configured_theme(self.palette.dark)
+            && let Some((_, error)) = errors
+                .iter()
+                .find(|(failed, _)| failed.as_deref() == Some(id))
+        {
+            self.flash(momark_i18n::t!(
+                "settings-theme-reload-failed",
+                error = error
+            ));
+            return;
+        }
+        let old_font_rev = self.font_rev;
+        self.set_theme(if self.palette.dark {
+            Theme::Dark
+        } else {
+            Theme::Light
+        });
+        // 字体文件可能在路径不变的情况下被替换。
+        if self.font_rev == old_font_rev
+            && !self.active_theme.fonts.assets.is_empty()
+            && let Err(error) = self.apply_fonts()
+        {
+            self.flash(error);
+        }
+    }
+
+    /// Markdown 元素样式。
+    pub(crate) fn theme_variant(&self) -> &momark_theme::ThemeVariant {
+        self.active_theme
+            .variant(self.palette.dark)
+            .expect("active theme always has a matching variant")
+    }
+
+    /// 切到 `theme`：换成对应的主题，终端跟着换配色，并重新摆放标题栏按钮。
+    pub(in crate::app) fn set_theme(&mut self, theme: Theme) {
+        let previous = std::sync::Arc::clone(&self.active_theme);
+        self.select_theme(theme == Theme::Dark);
+        if previous.fonts != self.active_theme.fonts
+            && let Err(error) = self.apply_fonts()
+        {
+            self.flash(error);
+        }
+        self.terminal_theme_changed();
+
+        if let Some(renderer) = &mut self.frame.renderer {
+            renderer.set_background(self.palette.frame_bg);
+        }
+
+        self.place_traffic_lights();
+        self.request_redraw();
+    }
+
+    /// 按配置重新加载字体并刷新度量。
+    ///
+    /// # Errors
+    ///
+    /// 渲染层无法使用配置的字体时，返回面向用户的错误说明。
+    pub(in crate::app) fn apply_fonts(&mut self) -> Result<(), String> {
+        let [
+            mono,
+            ui,
+            body,
+            terminal,
+            heading,
+            emphasis,
+            body_cjk,
+            heading_cjk,
+            mono_cjk,
+        ] = self.font_specs();
+        let set = momark_render::FontSet {
+            mono: &mono,
+            ui: &ui,
+            body: &body,
+            terminal: &terminal,
+            heading: &heading,
+            emphasis: &emphasis,
+            body_cjk: &body_cjk,
+            heading_cjk: &heading_cjk,
+            mono_cjk: &mono_cjk,
+            heading_optical_size: self.heading_optical_size(),
+        };
+        let weight = self.font_weight();
+
+        if let Some(renderer) = &mut self.frame.renderer
+            && renderer.set_fonts(set, weight).is_err()
+        {
+            return Err(momark_i18n::t!("workspace-font-unusable").to_owned());
+        }
+
+        self.font_rev = self.font_rev.wrapping_add(1);
+        self.apply_font_sizes();
+        Ok(())
+    }
+}
+
+/// 把配置中以逗号分隔的字体名或字体文件路径转成 `FontSpec` 的列表，按书写顺序。
+///
+/// 未配置或只有空白时返回空列表，使用渲染层的默认字体。
+/// 墨记字体栈（与 1.x 的 `--font-body` / `--font-display` 一致）。
+const MOMARK_SANS: &str = "Anthropic Sans Variable Text";
+const MOMARK_SERIF: &str = "Anthropic Serif Variable Text";
+
+/// 随包字体文件：`.app` 的 `Contents/Resources/fonts`，开发运行时为仓库的 `assets/fonts`。
+#[allow(
+    clippy::disallowed_methods,
+    reason = "随包字体在本机程序目录或仓库里，不经远端后端"
+)]
+pub(crate) fn bundled_font(name: &str) -> Option<std::path::PathBuf> {
+    let exe = std::env::current_exe().ok();
+    let bundle = exe
+        .as_deref()
+        .and_then(std::path::Path::parent)
+        .map(|dir| dir.join("../Resources/fonts").join(name));
+    let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../assets/fonts")
+        .join(name);
+    bundle.into_iter().chain([repo]).find(|path| path.is_file())
+}
+
+pub(in crate::app) fn configured_fonts(configured: &Option<String>) -> Vec<FontSpec> {
+    let requests = resolve_font_list(configured.as_deref());
+    let spec = |request| match request {
+        momark_config::FontRequest::Name(name) => FontSpec::Name(name),
+        momark_config::FontRequest::Path(path) => FontSpec::Path(path),
+    };
+    requests.into_iter().map(spec).collect()
+}
+
+/// 配置的字体列表中第一个不可用的字体，及其写法和原因；都可用或未配置时返回 `None`。
+pub(in crate::app) fn unusable_font(
+    configured: &Option<String>,
+) -> Option<(FontSpec, String, FontError)> {
+    configured_fonts(configured).into_iter().find_map(|spec| {
+        let error = spec.check().err()?;
+        let name = match &spec {
+            FontSpec::Name(name) => name.clone(),
+            FontSpec::Path(path) => path.display().to_string(),
+        };
+        Some((spec, name, error))
+    })
+}
+
+/// 返回启动时固定给窗口的主题。
+///
+/// 配置中的设置优先，其次读取环境变量 `MOMARK_THEME=dark|light`；都没有时返回 `None`，由系统
+/// 决定（窗口跟随系统外观，切换时会收到 `ThemeChanged`）。
+pub(in crate::app) fn forced_theme(choice: &ThemeChoice) -> Option<Theme> {
+    match choice {
+        ThemeChoice::Dark => Some(Theme::Dark),
+        ThemeChoice::Light => Some(Theme::Light),
+        ThemeChoice::Auto => match std::env::var("MOMARK_THEME").as_deref() {
+            Ok("dark") => Some(Theme::Dark),
+            Ok("light") => Some(Theme::Light),
+            _ => None,
+        },
+    }
+}

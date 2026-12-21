@@ -1,0 +1,175 @@
+//! 在后台保存文档（见 momark-editor 的 `Document::begin_save`）。
+//!
+//! [`App::write_document_with`] 传入 `background` 时走后台，`⌘S` 和自动保存不会阻塞界面。关闭标签、
+//! 关闭窗口、退出、提交和合并之前的保存需要立即知道结果，仍在界面线程上完成，开始之前先等该文档在
+//! 后台的那次保存完成（[`App::wait_for_save`]），两次写入不会颠倒。后台保存期间不同步磁盘，否则
+//! 自己写出的文件会被当成其他程序的修改而报冲突，此时文档仍算未保存。
+
+use std::collections::{HashMap, HashSet};
+use std::sync::mpsc;
+
+use momark_config::WorkspaceLock;
+use momark_editor::{SaveJob, Saved};
+
+use super::*;
+
+struct Done {
+    id: DocumentId,
+    quiet: bool,
+    edited: bool,
+    saved: Saved,
+}
+
+/// 在后台保存的文档。
+pub(crate) struct BackgroundSaves {
+    /// 正在后台保存的文档：同一个文档同一时刻只保存一次。
+    pub(in crate::app) running: HashSet<DocumentId>,
+    /// 保存期间又请求保存的文档，以及那次请求是否不提示：本次保存完成后再保存一次。
+    pub(in crate::app) again: HashMap<DocumentId, bool>,
+    results: (mpsc::Sender<Done>, mpsc::Receiver<Done>),
+}
+
+impl Default for BackgroundSaves {
+    fn default() -> Self {
+        Self {
+            running: HashSet::new(),
+            again: HashMap::new(),
+            results: mpsc::channel(),
+        }
+    }
+}
+
+impl BackgroundSaves {
+    /// Queues a follow-up background save while preserving any non-quiet manual save feedback.
+    pub(in crate::app) fn queue(&mut self, id: DocumentId, quiet: bool) {
+        self.again
+            .entry(id)
+            .and_modify(|prev| *prev &= quiet)
+            .or_insert(quiet);
+    }
+}
+
+impl App {
+    /// 文档 `id` 是否正在后台保存。
+    pub(crate) fn saving(&self, id: DocumentId) -> bool {
+        self.disk.saves.running.contains(&id)
+    }
+
+    /// 在后台写出 `job`（文档 `id` 的保存），完成后由 [`App::poll_saves`] 收取。
+    pub(super) fn save_in_background(
+        &mut self,
+        id: DocumentId,
+        job: SaveJob,
+        quiet: bool,
+        edited: bool,
+        lock: Option<WorkspaceLock>,
+    ) {
+        self.disk.saves.running.insert(id);
+        let sender = self.disk.saves.results.0.clone();
+        let save = move || {
+            let saved = job.run();
+            drop(lock);
+            let _ = sender.send(Done {
+                id,
+                quiet,
+                edited,
+                saved,
+            });
+        };
+        self.spawn_then(UserEvent::Saved, save);
+    }
+
+    /// 收取后台保存完成的文档。
+    pub(in crate::app) fn poll_saves(&mut self) {
+        while let Ok(done) = self.disk.saves.results.1.try_recv() {
+            self.saved_in_background(done);
+        }
+        self.advance_save_all();
+    }
+
+    /// 等文档 `id` 在后台的那次保存完成（没有正在保存时立即返回）；等待期间完成的其他文档一并收取。
+    pub(in crate::app) fn wait_for_save(&mut self, id: DocumentId) {
+        while self.saving(id) {
+            let Ok(done) = self.disk.saves.results.1.recv() else {
+                return;
+            };
+            self.saved_in_background(done);
+        }
+    }
+
+    /// 等待所有后台保存完成：关闭、退出之前未保存的状态必须准确。
+    pub(in crate::app) fn wait_for_saves(&mut self) {
+        while !self.disk.saves.running.is_empty() {
+            let Ok(done) = self.disk.saves.results.1.recv() else {
+                return;
+            };
+            self.saved_in_background(done);
+        }
+    }
+
+    fn saved_in_background(
+        &mut self,
+        Done {
+            id,
+            quiet,
+            edited,
+            saved,
+        }: Done,
+    ) {
+        self.disk.saves.running.remove(&id);
+        let Some(doc) = self.editor.document_mut(id) else {
+            return;
+        };
+        let name = doc.name().into_owned();
+        let path = doc.path.clone();
+        let ok = match doc.finish_save(saved) {
+            Ok(()) => {
+                self.mark_document_saved(id);
+                if !quiet && !self.writing_workspace() {
+                    self.flash(momark_i18n::t!("workspace-saved", name = name));
+                }
+                self.note_edit_saved(id, edited);
+                self.request_redraw();
+                true
+            }
+            Err(e) => {
+                self.save_failed(id, &name, &e);
+                false
+            }
+        };
+        // 后台保存期间没有同步磁盘：现在补一次，期间其他程序确实修改过就报冲突。
+        if let Some(path) = path {
+            self.sync_documents(|p| p == path);
+        }
+        if let Some(quiet) = self.disk.saves.again.remove(&id)
+            && ok
+            && self.editor.document(id).is_some_and(|d| d.is_dirty())
+        {
+            self.write_document_with(id, None, quiet, true);
+        }
+    }
+
+    /// 保存文档 `id`（名为 `name`）失败，原因为 `error`：在提示条中说明原因。
+    pub(in crate::app) fn save_failed(
+        &mut self,
+        id: DocumentId,
+        name: &str,
+        error: &std::io::Error,
+    ) {
+        let message = momark_i18n::t!(
+            "workspace-save-failed",
+            name = name,
+            error = error.to_string()
+        );
+        let can_save_as = error.kind() == std::io::ErrorKind::PermissionDenied
+            && self
+                .editor
+                .document(id)
+                .is_some_and(|doc| doc.unwritable_reason().is_none());
+        if can_save_as {
+            self.notify_with(NoticeKind::Error, message, NoticeAction::SaveAs(id));
+        } else {
+            self.notify(NoticeKind::Error, message);
+        }
+    }
+}

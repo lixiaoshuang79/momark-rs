@@ -1,0 +1,348 @@
+//! 配置项使用的枚举与结构体类型，不包含 [`super::Config`] 的读写逻辑。
+
+use std::path::PathBuf;
+
+/// 终端里哪一边的 ⌥ 当 Meta 用；另一边仍然输入 `å`、`∑` 这类字符。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OptionAsMeta {
+    /// 左边的 ⌥。
+    Left,
+    /// 右边的 ⌥。
+    Right,
+    /// 两边都是。
+    Both,
+    /// 两边都不当 Meta 用。
+    None,
+}
+
+impl OptionAsMeta {
+    /// 全部选项，顺序与设置中菜单的顺序一致。
+    pub const ALL: [OptionAsMeta; 4] = [
+        OptionAsMeta::Left,
+        OptionAsMeta::Right,
+        OptionAsMeta::Both,
+        OptionAsMeta::None,
+    ];
+
+    /// 返回该变体在配置文件里的写法。
+    pub fn name(self) -> &'static str {
+        match self {
+            OptionAsMeta::Left => "left",
+            OptionAsMeta::Right => "right",
+            OptionAsMeta::Both => "both",
+            OptionAsMeta::None => "none",
+        }
+    }
+}
+
+/// 什么时候自动保存有修改的文档。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AutoSave {
+    /// 不自动保存。
+    #[default]
+    Off,
+    /// 切换标签、编辑区失去焦点（例如切到终端）或窗口失去焦点时保存。
+    OnFocusChange,
+    /// 停止输入一段时间后保存，切换焦点时也保存。
+    AfterDelay,
+}
+
+impl AutoSave {
+    /// 全部取值，按设置菜单中的顺序排列。
+    pub const ALL: [Self; 3] = [Self::Off, Self::OnFocusChange, Self::AfterDelay];
+}
+
+/// 把目录拖进已打开目录的窗口时怎样处理。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum FolderDrop {
+    /// 每次询问。
+    #[default]
+    Ask,
+    /// 加为窗口的附加目录。
+    Add,
+    /// 不添加，按落点处理：落在编辑区时打开该目录，落在文件树上时复制进目标目录。
+    Open,
+}
+
+impl FolderDrop {
+    /// 全部取值，按设置菜单中的顺序排列。
+    pub const ALL: [Self; 3] = [Self::Ask, Self::Add, Self::Open];
+}
+
+/// 将非图片文件拖入 Markdown 正文编辑区时的默认动作。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DropFileAction {
+    /// 直接打开该文件。
+    #[default]
+    Open,
+    /// 作为相对路径 Markdown 链接插入到当前文档光标处。
+    InsertLink,
+    /// 每次弹出提示框询问是插入链接还是打开。
+    Ask,
+}
+
+impl DropFileAction {
+    /// 全部取值，按设置菜单中的顺序排列。
+    pub const ALL: [Self; 3] = [Self::Open, Self::InsertLink, Self::Ask];
+
+    /// 返回写入配置文件的值。
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Open => "open",
+            Self::InsertLink => "insertLink",
+            Self::Ask => "ask",
+        }
+    }
+}
+
+/// 启动时加载的工作区或文件行为。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum StartupBehavior {
+    /// 启动时直接打开新建空白草稿文档（若配置了默认文件位置，同时打开该文件夹）。
+    NewFile,
+    /// 只恢复上次打开的文件夹（及未保存草稿），不自动打开已保存文件标签。
+    RestoreFolders,
+    /// 恢复上次打开的文件夹和文件标签。
+    #[default]
+    RestoreFilesAndFolders,
+}
+
+impl StartupBehavior {
+    /// 全部取值，按设置菜单中的顺序排列。
+    pub const ALL: [Self; 3] = [
+        Self::NewFile,
+        Self::RestoreFolders,
+        Self::RestoreFilesAndFolders,
+    ];
+
+    /// 返回该变体在配置文件里的写法。
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::NewFile => "new-file",
+            Self::RestoreFolders => "restore-folders",
+            Self::RestoreFilesAndFolders => "restore-files-and-folders",
+        }
+    }
+}
+
+/// 何时显示空格和制表符。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum RenderWhitespace {
+    /// 不显示。
+    None,
+    /// 只显示选中文字里的。
+    #[default]
+    Selection,
+    /// 只显示行尾的。
+    Trailing,
+    /// 全部显示。
+    All,
+}
+
+impl RenderWhitespace {
+    /// 全部选项，顺序与设置中菜单的顺序一致。
+    pub const ALL: [RenderWhitespace; 4] = [
+        RenderWhitespace::None,
+        RenderWhitespace::Selection,
+        RenderWhitespace::Trailing,
+        RenderWhitespace::All,
+    ];
+}
+
+/// Markdown 预览正文的最大宽度：更宽的预览中正文居中、两侧留白。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TextWidth {
+    /// 适合连续阅读的宽度。
+    #[default]
+    Standard,
+    /// 比标准宽，适合宽表格和代码较多的文档。
+    Wide,
+    /// 铺满预览区域。
+    Full,
+}
+
+impl TextWidth {
+    /// 全部选项，顺序与设置中菜单的顺序一致。
+    pub const ALL: [TextWidth; 3] = [TextWidth::Standard, TextWidth::Wide, TextWidth::Full];
+}
+
+/// 配色方案的选择。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ThemeChoice {
+    /// 跟随系统的浅色或深色外观。
+    Auto,
+    /// 强制使用深色配色。
+    Dark,
+    /// 强制使用浅色配色。
+    Light,
+}
+
+/// 导出 PDF 的默认纸张尺寸。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PdfPageSize {
+    /// ISO A4（210×297 mm）。
+    #[default]
+    A4,
+    /// 美标 Letter（8.5×11 in）。
+    Letter,
+    /// ISO A5（148×210 mm）。
+    A5,
+}
+
+impl PdfPageSize {
+    /// 全部选项，顺序与设置中菜单的顺序一致。
+    pub const ALL: [Self; 3] = [Self::A4, Self::Letter, Self::A5];
+
+    /// 返回该变体在配置文件里的写法。
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::A4 => "a4",
+            Self::Letter => "letter",
+            Self::A5 => "a5",
+        }
+    }
+}
+
+/// 导出洁净 Markdown 时对 YAML Front Matter 的处理方式。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum FrontMatterExport {
+    /// 保留文档顶部的 YAML Front Matter。
+    #[default]
+    Keep,
+    /// 导出时剥离 YAML Front Matter。
+    Strip,
+}
+
+impl FrontMatterExport {
+    /// 全部选项，顺序与设置中菜单的顺序一致。
+    pub const ALL: [Self; 2] = [Self::Keep, Self::Strip];
+
+    /// 返回该变体在配置文件里的写法。
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Keep => "keep",
+            Self::Strip => "strip",
+        }
+    }
+}
+
+/// 同步或外部磁盘冲突时的默认处理策略。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SyncConflictPolicy {
+    /// 非重叠修改基于最近基线自动三方合并，仅交叉修改同一段落时弹出冲突提示。
+    #[default]
+    AutoMerge,
+    /// 一旦出现双端同时修改，总是弹窗/冲突条提示确认。
+    AlwaysAsk,
+}
+
+impl SyncConflictPolicy {
+    /// 全部选项，顺序与设置中菜单的顺序一致。
+    pub const ALL: [Self; 2] = [Self::AutoMerge, Self::AlwaysAsk];
+
+    /// 返回该变体在配置文件里的写法。
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::AutoMerge => "auto-merge",
+            Self::AlwaysAsk => "always-ask",
+        }
+    }
+}
+
+/// 新建或统一行尾时的默认换行符风格。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DefaultEol {
+    /// Unix / macOS 行尾（`\n`）。
+    #[default]
+    Lf,
+    /// Windows 行尾（`\r\n`）。
+    CrLf,
+}
+
+impl DefaultEol {
+    /// 全部选项，顺序与设置中菜单的顺序一致。
+    pub const ALL: [Self; 2] = [Self::Lf, Self::CrLf];
+
+    /// 返回该变体在配置文件里的写法。
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Lf => "lf",
+            Self::CrLf => "crlf",
+        }
+    }
+
+    /// 转换为核心文本模块使用的行尾枚举。
+    pub fn to_line_ending(self) -> momark_core::text::LineEnding {
+        match self {
+            Self::Lf => momark_core::text::LineEnding::Lf,
+            Self::CrLf => momark_core::text::LineEnding::CrLf,
+        }
+    }
+}
+
+/// 文件树默认展示的文件范围。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum FileTreeVisibility {
+    /// 展示工作区中的全部文件（忽略 `files.exclude`）。
+    All,
+    /// 只展示受支持（可编辑/可预览）的文件，并结合 `files.exclude` 过滤。
+    SupportedOnly,
+    /// 按 `files.exclude` 自定义 glob 规则过滤。
+    #[default]
+    Custom,
+}
+
+impl FileTreeVisibility {
+    /// 全部选项，顺序与设置中菜单的顺序一致。
+    pub const ALL: [Self; 3] = [Self::All, Self::SupportedOnly, Self::Custom];
+
+    /// 返回该变体在配置文件里的写法。
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::All => "all",
+            Self::SupportedOnly => "supported",
+            Self::Custom => "custom",
+        }
+    }
+}
+
+/// 应用内更新检查使用的版本通道。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum UpdateChannel {
+    /// 稳定版通道（跟随 GitHub `latest` 正式版）。
+    #[default]
+    Stable,
+    /// 测试版通道（跟随滚动 `beta` 预发布通道；正式版发布后自动衔接升级）。
+    Beta,
+}
+
+impl UpdateChannel {
+    /// 全部选项，顺序与设置中菜单一致。
+    pub const ALL: [Self; 2] = [Self::Stable, Self::Beta];
+
+    /// 返回该变体在配置文件里的写法。
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Stable => "stable",
+            Self::Beta => "beta",
+        }
+    }
+
+    /// 按当前应用版本号推断默认更新通道（带预发布后缀 `-` 时为 [`Self::Beta`]）。
+    pub fn for_version(version: &str) -> Self {
+        if version.contains('-') {
+            Self::Beta
+        } else {
+            Self::Stable
+        }
+    }
+}
+
+/// 写回之前另存的原文件（同目录下的 `config.json.bak`）。
+#[derive(Debug, PartialEq)]
+pub struct Backup {
+    /// 另存的位置。
+    pub path: PathBuf,
+    /// 原文件可以解析但含有注释（写出的文件不保留注释）时为真；原文件无法解析时为假。
+    pub comments: bool,
+}

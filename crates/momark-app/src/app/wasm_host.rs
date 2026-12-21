@@ -1,0 +1,462 @@
+//! `wasm32` 浏览器宿主桥接：围绕离屏 [`Renderer`] 与 [`App`] 提供像素导出和输入转发。
+
+use std::path::Path;
+
+use momark_config::{Config, ThemeChoice};
+use momark_editor::{DocumentId, Editor, PreviewKind, PreviewMode};
+use momark_i18n::{Locale, LocaleChoice};
+use momark_render::Renderer;
+use web_time::Instant;
+use winit::dpi::PhysicalPosition;
+use winit::event::{ElementState, Ime, MouseButton, MouseScrollDelta, TouchPhase};
+use winit::keyboard::{Key, KeyCode, KeyLocation, ModifiersState, NamedKey, PhysicalKey};
+use winit::window::CursorIcon;
+
+use super::App;
+use super::input::keyboard::KeyPress;
+use crate::bench::Bench;
+use crate::layout::SettingsPage;
+
+/// 运行于浏览器 Canvas 上的无窗口 [`App`] 实例。
+pub struct WebApp {
+    app: App,
+    rgba: Vec<u8>,
+    last_active_doc: Option<DocumentId>,
+}
+
+impl WebApp {
+    /// 按给定尺寸、缩放倍率、明暗主题与工作区/初始文档路径初始化 [`WebApp`]。
+    ///
+    /// # Errors
+    ///
+    /// 当 `momark-render` 无法加载已注册字体或初始化离屏渲染器时返回错误说明。
+    pub fn new(
+        width: u32,
+        height: u32,
+        scale: f64,
+        dark: bool,
+        locale: &str,
+        workspace_root: &str,
+        initial_file: &str,
+    ) -> Result<Self, String> {
+        let locale = parse_locale(locale);
+        momark_i18n::set_locale(locale);
+        crate::keymap::install(crate::keymap::Preset::default(), &Default::default());
+
+        let mut config = Config::default();
+        config.theme = Some(if dark {
+            ThemeChoice::Dark
+        } else {
+            ThemeChoice::Light
+        });
+        config.language = Some(LocaleChoice::Fixed(locale));
+        config.attribution_enabled = Some(true);
+        config.attribution_show_highlights = Some(true);
+        config.ui_animations = Some(true);
+
+        let editor = Editor::default();
+        let mut app = App::new(editor, None, Bench::from_env(), config);
+        app.select_theme(dark);
+        app.window.focused = true;
+
+        let w = width.max(320) as f32;
+        let h = height.max(240) as f32;
+        let s = (scale as f32).clamp(1.0, 4.0);
+        let mut renderer = Renderer::offscreen(w, h, s, app.palette.frame_bg, None, None)?;
+        renderer.set_foreground(true);
+        app.frame.renderer = Some(renderer);
+        app.measure_fonts();
+
+        if !workspace_root.is_empty() {
+            app.open_path(Path::new(workspace_root));
+        }
+        if !initial_file.is_empty() {
+            app.open_path(Path::new(initial_file));
+            if let Some(doc) = app.editor.active_mut()
+                && doc.preview_kind() == Some(PreviewKind::Markdown)
+            {
+                doc.set_preview_mode(PreviewMode::Preview);
+            }
+        }
+        let initial_doc_id = app.editor.active().map(|d| d.id);
+        app.relayout();
+        app.request_redraw();
+        app.redraw();
+
+        Ok(Self {
+            app,
+            rgba: Vec::new(),
+            last_active_doc: initial_doc_id,
+        })
+    }
+
+    fn sync_new_markdown_preview(&mut self) {
+        let current = self.app.editor.active().map(|d| d.id);
+        if current == self.last_active_doc {
+            return;
+        }
+        self.last_active_doc = current;
+        if let Some(doc) = self.app.editor.active()
+            && doc.reading.is_none()
+            && doc.preview_kind() == Some(PreviewKind::Markdown)
+            && doc.preview_mode() != PreviewMode::Preview
+        {
+            self.app.set_preview_mode(PreviewMode::Preview);
+        }
+    }
+
+    /// 调整画布逻辑尺寸与设备像素比，并触发重新排版与重绘。
+    pub fn resize(&mut self, width: u32, height: u32, scale: f64) {
+        let w = width.max(320) as f32;
+        let h = height.max(240) as f32;
+        let s = (scale as f32).clamp(1.0, 4.0);
+        if let Some(renderer) = &mut self.app.frame.renderer {
+            renderer.resize_offscreen(w, h, s);
+        }
+        self.app.relayout();
+        self.app.clamp_scroll();
+        self.app.request_redraw();
+    }
+
+    /// 立即绘制当前帧并返回 RGBA8 像素切片（长度 = `pixel_width * pixel_height * 4`）。
+    pub fn paint_rgba(&mut self) -> &[u8] {
+        self.sync_new_markdown_preview();
+        self.app.redraw();
+        if let Some(renderer) = &self.app.frame.renderer
+            && let Some(image) = renderer.image()
+        {
+            image.write_rgba(&mut self.rgba);
+        }
+        &self.rgba
+    }
+
+    /// 仅在画面存在脏区（或尚未生成帧缓冲）时重绘并更新内部 RGBA8 缓冲。
+    pub fn render_if_dirty(&mut self) -> bool {
+        self.sync_new_markdown_preview();
+        if !self.app.frame.dirty && !self.rgba.is_empty() {
+            return false;
+        }
+        self.app.redraw();
+        if let Some(renderer) = &self.app.frame.renderer
+            && let Some(image) = renderer.image()
+        {
+            image.write_rgba(&mut self.rgba);
+        }
+        true
+    }
+
+    /// 返回内部 RGBA8 像素缓冲在 Wasm 线性内存中的只读起始指针。
+    pub fn rgba_ptr(&self) -> *const u8 {
+        self.rgba.as_ptr()
+    }
+
+    /// 返回内部 RGBA8 像素缓冲的字节长度。
+    pub fn rgba_len(&self) -> usize {
+        self.rgba.len()
+    }
+
+    /// 返回当前离屏缓冲的物理像素宽度。
+    pub fn pixel_width(&self) -> u32 {
+        self.app
+            .frame
+            .renderer
+            .as_ref()
+            .and_then(|r| r.image())
+            .map_or(0, |img| img.width)
+    }
+
+    /// 返回当前离屏缓冲的物理像素高度。
+    pub fn pixel_height(&self) -> u32 {
+        self.app
+            .frame
+            .renderer
+            .as_ref()
+            .and_then(|r| r.image())
+            .map_or(0, |img| img.height)
+    }
+
+    /// 转发指针移动事件（逻辑像素坐标）。
+    pub fn pointer_move(&mut self, x: f64, y: f64) {
+        self.app.pointer.cursor_inside = true;
+        self.app.on_mouse_move(x as f32, y as f32);
+    }
+
+    /// 通知应用指针已离开画布区域。
+    pub fn pointer_leave(&mut self) {
+        self.app.cursor_left();
+    }
+
+    /// 转发鼠标按下事件（`button`: `0` 左键、`1` 中键、`2` 右键）。
+    pub fn pointer_down(&mut self, button: u8, x: f64, y: f64) {
+        self.app.pointer.cursor_inside = true;
+        self.app.on_mouse_move(x as f32, y as f32);
+        self.app.on_mouse_down(map_button(button));
+    }
+
+    /// 转发鼠标松开事件（`button`: `0` 左键、`1` 中键、`2` 右键）。
+    pub fn pointer_up(&mut self, button: u8, x: f64, y: f64) {
+        self.app.pointer.cursor_inside = true;
+        self.app.on_mouse_move(x as f32, y as f32);
+        self.app.on_mouse_up(map_button(button));
+    }
+
+    /// 转发滚轮/触控板滚动增量（物理像素）。
+    pub fn wheel(&mut self, dx: f64, dy: f64) {
+        self.app.on_wheel_event(
+            MouseScrollDelta::PixelDelta(PhysicalPosition::new(dx, dy)),
+            TouchPhase::Moved,
+        );
+    }
+
+    /// 转发键盘按下事件。
+    #[allow(clippy::too_many_arguments)]
+    pub fn key_down(
+        &mut self,
+        key: &str,
+        code: &str,
+        text: &str,
+        shift: bool,
+        ctrl: bool,
+        alt: bool,
+        meta: bool,
+        repeat: bool,
+    ) {
+        let mut mods = ModifiersState::empty();
+        mods.set(ModifiersState::SHIFT, shift);
+        // 在 macOS 浏览器中用户习惯按 `⌘` 触发复制/查找等快捷操作；映射到 Ctrl 以对齐默认键位表。
+        mods.set(ModifiersState::CONTROL, ctrl || meta);
+        mods.set(ModifiersState::ALT, alt);
+        mods.set(ModifiersState::SUPER, meta);
+        self.app.pointer.modifiers = mods;
+
+        let logical_key = map_logical_key(key);
+        let physical_key = map_physical_key(code);
+        let location = map_location(code);
+        let base = if key.chars().count() == 1 {
+            key.to_lowercase()
+        } else {
+            String::new()
+        };
+        let text = (!text.is_empty()).then_some(text.to_owned());
+        let press = KeyPress {
+            state: ElementState::Pressed,
+            logical_key,
+            physical_key,
+            location,
+            text,
+            repeat,
+        };
+        self.app.on_key_press(&press, &base, None);
+    }
+
+    /// 转发输入法提交文本。
+    pub fn ime_commit(&mut self, text: &str) {
+        if !text.is_empty() {
+            self.app.on_ime(Ime::Commit(text.to_owned()));
+        }
+    }
+
+    /// 转发输入法组字预览文本。
+    pub fn ime_preedit(&mut self, text: &str) {
+        self.app.on_ime(Ime::Preedit(text.to_owned(), None));
+    }
+
+    /// 注入来自浏览器的剪贴板文本并触发应用粘贴。
+    pub fn paste_text(&mut self, text: &str) {
+        crate::app::editor::clipboard::set_wasm_clipboard(text.to_owned());
+        self.app.paste();
+    }
+
+    /// 推进定时状态与动画，返回下一次建议唤醒的毫秒数（`0` 表示立即重绘，`-1` 表示空闲）。
+    pub fn tick(&mut self) -> i32 {
+        if self.app.frame.next_frame.take().is_some() {
+            self.app.request_redraw();
+        }
+        let wake = self.app.tick();
+        if self.app.frame.dirty {
+            return 0;
+        }
+        match wake {
+            Some(at) => at
+                .saturating_duration_since(Instant::now())
+                .as_millis()
+                .min(i32::MAX as u128) as i32,
+            None => -1,
+        }
+    }
+
+    /// 是否存在尚未绘制到像素缓冲区的脏状态。
+    pub fn needs_redraw(&self) -> bool {
+        self.app.frame.dirty || self.app.frame.next_frame.is_some()
+    }
+
+    /// 打开设置浮层并直接定位到「连接 Agent」页。
+    pub fn open_settings_agent(&mut self) {
+        self.app.config.experimental_agent = Some(true);
+        self.app.open_settings();
+        self.app.settings_show_page(SettingsPage::Agent);
+        self.app.request_redraw();
+    }
+
+    /// 关闭设置浮层。
+    pub fn close_settings(&mut self) {
+        self.app.close_settings();
+    }
+
+    /// 切换深色或浅色外观。
+    pub fn set_dark(&mut self, dark: bool) {
+        self.app.apply_theme(if dark {
+            ThemeChoice::Dark
+        } else {
+            ThemeChoice::Light
+        });
+    }
+
+    /// 切换界面语言（`"zh-CN"` 或 `"en-US"`）。
+    pub fn set_locale(&mut self, locale: &str) {
+        let locale = parse_locale(locale);
+        momark_i18n::set_locale(locale);
+        self.app.config.language = Some(LocaleChoice::Fixed(locale));
+        self.app.relayout();
+        self.app.request_redraw();
+    }
+
+    /// 取出应用最近一次写入系统剪贴板的文本，供浏览器宿主写入 `navigator.clipboard`。
+    pub fn take_clipboard(&mut self) -> Option<String> {
+        crate::app::editor::clipboard::take_wasm_clipboard()
+    }
+
+    /// 取出一条待由浏览器宿主打开的外部链接。
+    pub fn take_open_url(&mut self) -> Option<String> {
+        crate::system::take_open_url()
+    }
+
+    /// 返回当前悬停状态对应的 CSS 光标名称。
+    pub fn cursor_css(&self) -> &'static str {
+        match self.app.pointer.cursor_icon {
+            CursorIcon::Pointer => "pointer",
+            CursorIcon::Text => "text",
+            CursorIcon::EwResize => "ew-resize",
+            CursorIcon::NsResize => "ns-resize",
+            CursorIcon::NeswResize => "nesw-resize",
+            CursorIcon::NwseResize => "nwse-resize",
+            CursorIcon::Grab => "grab",
+            CursorIcon::Grabbing => "grabbing",
+            CursorIcon::ColResize => "col-resize",
+            CursorIcon::RowResize => "row-resize",
+            _ => "default",
+        }
+    }
+}
+
+fn parse_locale(locale: &str) -> Locale {
+    if locale.starts_with("zh") {
+        Locale::ZhCn
+    } else {
+        Locale::EnUs
+    }
+}
+
+fn map_button(button: u8) -> MouseButton {
+    match button {
+        1 => MouseButton::Middle,
+        2 => MouseButton::Right,
+        _ => MouseButton::Left,
+    }
+}
+
+fn map_logical_key(key: &str) -> Key {
+    match key {
+        "Enter" => Key::Named(NamedKey::Enter),
+        "Tab" => Key::Named(NamedKey::Tab),
+        " " => Key::Named(NamedKey::Space),
+        "Backspace" => Key::Named(NamedKey::Backspace),
+        "Delete" => Key::Named(NamedKey::Delete),
+        "Escape" => Key::Named(NamedKey::Escape),
+        "ArrowUp" => Key::Named(NamedKey::ArrowUp),
+        "ArrowDown" => Key::Named(NamedKey::ArrowDown),
+        "ArrowLeft" => Key::Named(NamedKey::ArrowLeft),
+        "ArrowRight" => Key::Named(NamedKey::ArrowRight),
+        "Home" => Key::Named(NamedKey::Home),
+        "End" => Key::Named(NamedKey::End),
+        "PageUp" => Key::Named(NamedKey::PageUp),
+        "PageDown" => Key::Named(NamedKey::PageDown),
+        "Shift" => Key::Named(NamedKey::Shift),
+        "Control" => Key::Named(NamedKey::Control),
+        "Alt" => Key::Named(NamedKey::Alt),
+        "Meta" => Key::Named(NamedKey::Super),
+        _ => Key::Character(key.into()),
+    }
+}
+
+fn map_physical_key(code: &str) -> PhysicalKey {
+    let key_code = match code {
+        "KeyA" => KeyCode::KeyA,
+        "KeyB" => KeyCode::KeyB,
+        "KeyC" => KeyCode::KeyC,
+        "KeyD" => KeyCode::KeyD,
+        "KeyE" => KeyCode::KeyE,
+        "KeyF" => KeyCode::KeyF,
+        "KeyG" => KeyCode::KeyG,
+        "KeyH" => KeyCode::KeyH,
+        "KeyI" => KeyCode::KeyI,
+        "KeyJ" => KeyCode::KeyJ,
+        "KeyK" => KeyCode::KeyK,
+        "KeyL" => KeyCode::KeyL,
+        "KeyM" => KeyCode::KeyM,
+        "KeyN" => KeyCode::KeyN,
+        "KeyO" => KeyCode::KeyO,
+        "KeyP" => KeyCode::KeyP,
+        "KeyQ" => KeyCode::KeyQ,
+        "KeyR" => KeyCode::KeyR,
+        "KeyS" => KeyCode::KeyS,
+        "KeyT" => KeyCode::KeyT,
+        "KeyU" => KeyCode::KeyU,
+        "KeyV" => KeyCode::KeyV,
+        "KeyW" => KeyCode::KeyW,
+        "KeyX" => KeyCode::KeyX,
+        "KeyY" => KeyCode::KeyY,
+        "KeyZ" => KeyCode::KeyZ,
+        "Digit0" => KeyCode::Digit0,
+        "Digit1" => KeyCode::Digit1,
+        "Digit2" => KeyCode::Digit2,
+        "Digit3" => KeyCode::Digit3,
+        "Digit4" => KeyCode::Digit4,
+        "Digit5" => KeyCode::Digit5,
+        "Digit6" => KeyCode::Digit6,
+        "Digit7" => KeyCode::Digit7,
+        "Digit8" => KeyCode::Digit8,
+        "Digit9" => KeyCode::Digit9,
+        "Comma" => KeyCode::Comma,
+        "Period" => KeyCode::Period,
+        "Slash" => KeyCode::Slash,
+        "Minus" => KeyCode::Minus,
+        "Equal" => KeyCode::Equal,
+        "BracketLeft" => KeyCode::BracketLeft,
+        "BracketRight" => KeyCode::BracketRight,
+        "Enter" => KeyCode::Enter,
+        "Space" => KeyCode::Space,
+        "Tab" => KeyCode::Tab,
+        "Backspace" => KeyCode::Backspace,
+        "Delete" => KeyCode::Delete,
+        "Escape" => KeyCode::Escape,
+        "ArrowUp" => KeyCode::ArrowUp,
+        "ArrowDown" => KeyCode::ArrowDown,
+        "ArrowLeft" => KeyCode::ArrowLeft,
+        "ArrowRight" => KeyCode::ArrowRight,
+        _ => return PhysicalKey::Unidentified(winit::keyboard::NativeKeyCode::Unidentified),
+    };
+    PhysicalKey::Code(key_code)
+}
+
+fn map_location(code: &str) -> KeyLocation {
+    if code.ends_with("Left") {
+        KeyLocation::Left
+    } else if code.ends_with("Right") {
+        KeyLocation::Right
+    } else if code.starts_with("Numpad") {
+        KeyLocation::Numpad
+    } else {
+        KeyLocation::Standard
+    }
+}

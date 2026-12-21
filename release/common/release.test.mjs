@@ -1,0 +1,315 @@
+import assert from "node:assert/strict";
+import { readFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+
+import { checkRelease } from "./check-release.mjs";
+import { BETA_CHANNEL_BASE, STABLE_CHANNEL_BASE, channelBase, channelOf, msiVersion, updateChannels } from "./config.mjs";
+import { mainCIRun, mainReleaseTag } from "./main-release.mjs";
+import { formatReleaseChangelog, releaseNotes, shouldMarkLatest, shouldSyncBetaChannel } from "./publish.mjs";
+import { compareSemver, isPrerelease, parseSemver, root } from "./version.mjs";
+import { parsePortableChecksum, updateScoopManifest, validateScoopManifest } from "../windows/scoop.mjs";
+import { extractAssetSizes, isStableReleaseTag, updateReleasesTs, wasmBindgenVersion } from "./sync-website.mjs";
+
+test("main publication requires the approved version, commit and dispatch context", () => {
+  const sha = "a".repeat(40);
+  const candidate = {
+    ref: "refs/heads/main", event: "workflow_dispatch", sha,
+    version: "0.0.6", expectedVersion: "0.0.6", expectedSha: sha, existingTag: "",
+  };
+  assert.equal(mainReleaseTag(candidate), "v0.0.6");
+  assert.equal(mainReleaseTag({ ...candidate, expectedVersion: "", expectedSha: "" }), "");
+  for (const mismatch of [
+    { ref: "refs/heads/dev" }, { ref: "refs/tags/v0.0.6" }, { event: "push" },
+    { existingTag: "v0.0.5" }, { expectedSha: "" }, { expectedSha: "b".repeat(40) },
+    { expectedVersion: "" }, { expectedVersion: "0.0.7" },
+  ]) {
+    assert.throws(() => mainReleaseTag({ ...candidate, ...mismatch }), JSON.stringify(mismatch));
+  }
+});
+
+test("main release selects the latest trusted CI run for the exact source commit", () => {
+  const sha = "a".repeat(40);
+  const success = { head_branch: "main", head_sha: sha, event: "push", status: "completed", conclusion: "success" };
+  const unrelated = [
+    { ...success, head_branch: "dev" },
+    { ...success, head_sha: "b".repeat(40) },
+    { ...success, event: "pull_request" },
+  ];
+  const failed = { ...success, conclusion: "failure" };
+  const pending = { ...success, event: "workflow_dispatch", status: "in_progress", conclusion: null };
+  assert.equal(mainCIRun(unrelated, sha), undefined);
+  assert.equal(mainCIRun([...unrelated, pending, success], sha), pending);
+  assert.equal(mainCIRun([...unrelated, failed, success], sha), failed);
+  assert.equal(mainCIRun([...unrelated, success], sha), success);
+});
+
+test("parseSemver parses stable, prerelease, and build metadata", () => {
+  assert.deepEqual(parseSemver("0.0.2"), {
+    major: 0,
+    minor: 0,
+    patch: 2,
+    prerelease: [],
+    build: null,
+  });
+  assert.deepEqual(parseSemver("0.1.0-beta.12+abc.1"), {
+    major: 0,
+    minor: 1,
+    patch: 0,
+    prerelease: ["beta", 12],
+    build: "abc.1",
+  });
+  assert.equal(isPrerelease("0.1.0-beta.1"), true);
+  assert.equal(isPrerelease("0.1.0"), false);
+  assert.throws(() => parseSemver("01.0.0"));
+  assert.throws(() => parseSemver("0.1.0-beta.01"));
+  assert.throws(() => parseSemver("v0.1.0"));
+});
+
+test("compareSemver follows SemVer 2.0 precedence", () => {
+  assert.equal(compareSemver("0.0.2", "0.1.0-beta.1"), -1);
+  assert.equal(compareSemver("0.1.0-alpha.1", "0.1.0-beta.1"), -1);
+  assert.equal(compareSemver("0.1.0-beta.2", "0.1.0-beta.10"), -1);
+  assert.equal(compareSemver("0.1.0-beta.10", "0.1.0-rc.1"), -1);
+  assert.equal(compareSemver("0.1.0-rc.1", "0.1.0"), -1);
+  assert.equal(compareSemver("0.1.0+build.1", "0.1.0+build.2"), 0);
+  assert.equal(compareSemver("0.2.0", "0.1.1"), 1);
+  assert.equal(compareSemver("0.1.0-1", "0.1.0-beta"), -1);
+  assert.equal(compareSemver("0.1.0-beta", "0.1.0-beta.1"), -1);
+});
+
+test("channelOf, channelBase, and msiVersion resolve expected values", () => {
+  assert.equal(channelOf("0.1.0"), "stable");
+  assert.equal(channelOf("0.1.0-beta.3"), "beta");
+  assert.equal(
+    channelBase("0.1.0"),
+    "https://github.com/lixiaoshuang79/momark-rs/releases/latest/download",
+  );
+  assert.equal(
+    channelBase("0.1.0-beta.3"),
+    "https://github.com/lixiaoshuang79/momark-rs/releases/download/beta",
+  );
+  assert.equal(msiVersion("0.1.0"), "0.1.0");
+  assert.equal(msiVersion("0.1.0-beta.3"), "0.1.0.3");
+  assert.equal(
+    updateChannels("0.1.0"),
+    `stable=${STABLE_CHANNEL_BASE} beta=${BETA_CHANNEL_BASE}`,
+  );
+  assert.equal(
+    updateChannels("0.1.0-beta.3"),
+    `beta=${BETA_CHANNEL_BASE} stable=${STABLE_CHANNEL_BASE}`,
+  );
+});
+
+test("checkRelease validates version, prerelease format, and categorized changelogs", () => {
+  const dir = mkdtempSync(join(tmpdir(), "momark-release-check-"));
+  try {
+    writeFileSync(join(dir, "VERSION"), "0.1.0-beta.1\n");
+    writeFileSync(
+      join(dir, "CHANGELOG.md"),
+      "## 0.1.0-beta.1 · 2026-12-05\n\n### ✨ Feature\n\n- Beta 1.\n",
+    );
+    writeFileSync(
+      join(dir, "CHANGELOG.zh-CN.md"),
+      "## 0.1.0-beta.1 · 2026-12-05\n\n### ✨ 新功能\n\n- 测试版 1。\n",
+    );
+
+    const ok = checkRelease({ directory: dir });
+    assert.equal(ok.version, "0.1.0-beta.1");
+    assert.equal(ok.channel, "beta");
+    assert.equal(ok.msiVersion, "0.1.0.1");
+
+    assert.throws(
+      () => checkRelease({ directory: dir, version: "0.1.0-beta", requireChangelog: false }),
+      /prerelease version must match/,
+    );
+    assert.throws(
+      () => checkRelease({ directory: dir, version: "0.1.0-beta.0", requireChangelog: false }),
+      /suffix must be >= 1/,
+    );
+    assert.throws(
+      () => checkRelease({ directory: dir, version: "0.1.0", requireChangelog: true }),
+      /CHANGELOG\.md is missing heading/,
+    );
+
+    writeFileSync(join(dir, "CHANGELOG.md"), "## 0.1.0-beta.1 · 2026-12-05\n\n- Uncategorized.\n");
+    assert.throws(
+      () => checkRelease({ directory: dir }),
+      /must include at least one category heading/,
+    );
+
+    writeFileSync(
+      join(dir, "CHANGELOG.md"),
+      "## 0.1.0-beta.1 · 2026-12-05\n\n### What's new\n\n- Wrong heading.\n",
+    );
+    assert.throws(
+      () => checkRelease({ directory: dir }),
+      /unrecognized category/,
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("formatReleaseChangelog and releaseNotes compose GitHub release bodies cleanly", () => {
+  const sample = [
+    "## 0.2.0 · 2026-12-10",
+    "",
+    "### ✨ Feature",
+    "",
+    "- Add grouped release notes ([#148](https://github.com/lixiaoshuang79/momark-rs/issues/148))",
+    "",
+    "[Release downloads and installation notes](https://github.com/lixiaoshuang79/momark-rs/releases/tag/v0.2.0)",
+    "",
+    "## 0.1.0 · 2026-12-01",
+    "",
+    "### 🐛 Fixed",
+    "",
+    "- Earlier item",
+  ].join("\n");
+
+  const section = formatReleaseChangelog(sample, "0.2.0");
+  assert.match(section, /^### ✨ Feature/);
+  assert.doesNotMatch(section, /Release downloads and installation notes/);
+  assert.doesNotMatch(section, /Earlier item/);
+
+  const body = releaseNotes("0.2.0", { changelog: sample });
+  assert.ok(body.indexOf("### ✨ Feature") < body.indexOf("### ⏬ Download"));
+  assert.match(body, /Momark-0\.2\.0-macos-arm64\.dmg/);
+  assert.match(body, /SHA256SUMS/);
+  assert.match(body, /https:\/\/github\.com\/lixiaoshuang79\/momark-rs\/blob\/v0\.2\.0\/CHANGELOG\.zh-CN\.md/);
+});
+
+test("all historical versions in checked-in changelogs pass categorized validation", () => {
+  for (const version of ["2.0.0-alpha.1"]) {
+    checkRelease({ directory: root, version });
+  }
+});
+
+test("shouldMarkLatest and shouldSyncBetaChannel handle beta, graduation, and hotfixes", () => {
+  const rel = (tag_name, prerelease = tag_name.includes("-"), draft = false) => ({
+    tag_name,
+    prerelease,
+    draft,
+  });
+
+  // 1. First beta (0.1.0-beta.1) after 0.0.2 -> makeLatest=false, syncBeta=true
+  assert.equal(shouldMarkLatest("0.1.0-beta.1", [rel("v0.0.2")]), false);
+  assert.equal(shouldSyncBetaChannel("0.1.0-beta.1", [rel("v0.0.2")]), true);
+
+  // 2. Stable 0.1.0 graduating 0.1.0-beta.2 when beta channel exists -> makeLatest=true, syncBeta=true
+  const withBeta = [rel("v0.0.2"), rel("v0.1.0-beta.2"), rel("beta", true)];
+  assert.equal(shouldMarkLatest("0.1.0", withBeta), true);
+  assert.equal(shouldSyncBetaChannel("0.1.0", withBeta), true);
+
+  // 3. Stable 0.1.0 when no beta release exists yet -> makeLatest=true, syncBeta=false
+  assert.equal(shouldMarkLatest("0.1.0", [rel("v0.0.2")]), true);
+  assert.equal(shouldSyncBetaChannel("0.1.0", [rel("v0.0.2")]), false);
+
+  // 4. Hotfix 0.1.1 when 0.2.0 is already published -> makeLatest=false, syncBeta=false
+  const after020 = [rel("v0.1.0"), rel("v0.2.0"), rel("beta", true)];
+  assert.equal(shouldMarkLatest("0.1.1", after020), false);
+  assert.equal(shouldSyncBetaChannel("0.1.1", after020), false);
+
+  // 5. Hotfix 0.1.1 when 0.1.0 is latest stable AND 0.2.0-beta.1 is published -> makeLatest=true, syncBeta=false
+  const during020Beta = [rel("v0.1.0"), rel("v0.2.0-beta.1"), rel("beta", true)];
+  assert.equal(shouldMarkLatest("0.1.1", during020Beta), true);
+  assert.equal(shouldSyncBetaChannel("0.1.1", during020Beta), false);
+});
+
+test("Scoop template leaves the download and digest to the release build", () => {
+  const template = JSON.parse(readFileSync(join(root, "release", "windows", "scoop-template.json"), "utf8"));
+  assert.equal(template.license, "AGPL-3.0-only");
+  assert.equal(template.architecture, undefined);
+});
+
+test("parsePortableChecksum and updateScoopManifest validate and update version and digest", () => {
+  const digest = "a".repeat(64);
+  const checksums = [
+    `${"b".repeat(64)}  Momark-0.1.0-windows-x64.msi`,
+    `${digest}  Momark-0.1.0-windows-x64-portable.zip`,
+  ].join("\n");
+  assert.equal(parsePortableChecksum(checksums, "0.1.0"), digest);
+  assert.throws(() => parsePortableChecksum(checksums, "0.2.0"), /missing Momark-0\.2\.0-windows-x64-portable\.zip/);
+  assert.throws(() => parsePortableChecksum("not-a-hash  file.zip", "0.1.0"), /Invalid SHA256SUMS line/);
+
+  const dir = mkdtempSync(join(tmpdir(), "momark-scoop-manifest-"));
+  try {
+    const manifestPath = join(dir, "momark.json");
+    const updated = updateScoopManifest({ version: "0.1.0", sha256: digest, manifestPath });
+    assert.equal(updated.version, "0.1.0");
+    assert.equal(
+      updated.architecture["64bit"].url,
+      "https://github.com/lixiaoshuang79/momark-rs/releases/download/v0.1.0/Momark-0.1.0-windows-x64-portable.zip",
+    );
+    assert.equal(updated.architecture["64bit"].hash, digest);
+    validateScoopManifest(JSON.parse(readFileSync(manifestPath, "utf8")));
+
+    assert.throws(
+      () => updateScoopManifest({ version: "0.1.0-beta.1", sha256: digest, manifestPath }),
+      /stable X\.Y\.Z/,
+    );
+    assert.throws(
+      () => updateScoopManifest({ version: "0.1.0", sha256: "bad", manifestPath }),
+      /64-char lowercase hex/,
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("sync-website helpers parse wasm-bindgen, extract asset sizes, and update releases.ts", () => {
+  assert.equal(isStableReleaseTag("v0.0.6"), true);
+  assert.equal(isStableReleaseTag("v0.1.0-beta.1"), false);
+  assert.equal(isStableReleaseTag("0.0.6"), false);
+
+  const lockVersion = wasmBindgenVersion(readFileSync(join(root, "Cargo.lock"), "utf8"));
+  assert.match(lockVersion, /^\d+\.\d+\.\d+$/);
+  assert.throws(() => wasmBindgenVersion('[[package]]\nname = "other"\nversion = "1.0.0"\n'), /wasm-bindgen/);
+
+  const assets = [
+    { name: "Momark-0.0.7-macos-arm64.dmg", size: 9500001 },
+    { name: "Momark-0.0.7-macos-x64.dmg", size: 10500002 },
+    { name: "Momark-0.0.7-linux-x64.AppImage", size: 9400003 },
+    { name: "Momark-0.0.7-linux-x64.deb", size: 7000004 },
+    { name: "Momark-0.0.7-linux-x64.rpm", size: 7000005 },
+    { name: "momark-0.0.7-1-x86_64.pkg.tar.zst", size: 8900006 },
+    { name: "Momark-0.0.7-windows-x64-setup.exe", size: 6300007 },
+    { name: "Momark-0.0.7-windows-x64.msi", size: 8900008 },
+    { name: "Momark-0.0.7-windows-x64-portable.zip", size: 8400009 },
+    { name: "SHA256SUMS", size: 1223 },
+  ];
+  const sizes = extractAssetSizes(assets);
+  assert.equal(sizes["macos-arm64"], 9500001);
+  assert.equal(sizes.sha256, 1223);
+  assert.throws(() => extractAssetSizes(assets.slice(0, 9)), /Missing required release asset/);
+
+  const sampleReleasesTs = [
+    'const GITHUB_RAW_BASE = "https://example.invalid";',
+    'const FALLBACK_VERSION = "0.0.6";',
+    'const FALLBACK_PUBLISHED_AT = "2026-12-08T15:32:49Z";',
+    "",
+    "const FALLBACK_SIZES: Record<AssetKey, number> = {",
+    '  "macos-arm64": 1,',
+    "  sha256: 2,",
+    "};",
+    "",
+    "export function keepFooter() {}",
+  ].join("\n");
+
+  const updated = updateReleasesTs(sampleReleasesTs, {
+    version: "0.0.7",
+    publishedAt: "2026-12-10T01:02:03Z",
+    sizes,
+  });
+  assert.match(updated, /const FALLBACK_VERSION = "0\.0\.7";/);
+  assert.match(updated, /const FALLBACK_PUBLISHED_AT = "2026-12-10T01:02:03Z";/);
+  assert.match(updated, /"windows-zip": 8400009,/);
+  assert.match(updated, /sha256: 1223,/);
+  assert.match(updated, /export function keepFooter\(\) \{\}/);
+  assert.throws(
+    () => updateReleasesTs("export const empty = true;", { version: "0.0.7", publishedAt: "2026-12-10T00:00:00Z", sizes }),
+    /FALLBACK_VERSION/,
+  );
+});

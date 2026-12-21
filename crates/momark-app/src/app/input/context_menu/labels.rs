@@ -1,0 +1,306 @@
+//! 菜单项的文字：标题、标题下方的小字和悬停提示。
+
+use momark_i18n::t;
+
+use super::*;
+
+impl App {
+    /// 返回命令 `command` 的菜单项文字。
+    pub(crate) fn menu_label(&self, command: MenuCommand) -> MenuLabel {
+        let workspace_menu = matches!(
+            self.overlays.context_menu.as_ref().map(|menu| &menu.target),
+            Some(MenuTarget::NotebookWorkspaces { .. })
+        );
+        match command {
+            MenuCommand::Reveal if workspace_menu && cfg!(target_os = "macos") => {
+                MenuLabel::plain(t!("workspace-show-in-finder"))
+            }
+            MenuCommand::NewFolder | MenuCommand::NewFile | MenuCommand::NewBase
+                if workspace_menu =>
+            {
+                MenuLabel::plain(command.label().trim_end_matches('…'))
+            }
+            MenuCommand::CopyPath
+                if matches!(
+                    self.overlays.context_menu.as_ref().map(|m| &m.target),
+                    Some(MenuTarget::Tree(_))
+                ) =>
+            {
+                MenuLabel::plain(self.tree_copy_path_label())
+            }
+            MenuCommand::PropertyType(target) => {
+                let mut label = MenuLabel::plain(
+                    crate::app::preview::markdown::properties::kind_label(target),
+                );
+                if let Some(MenuTarget::NoteProperty(menu)) =
+                    self.overlays.context_menu.as_ref().map(|menu| &menu.target)
+                    && self.property_conversion_loses_value(menu, target)
+                {
+                    label.subtitle = Some(t!("properties-conversion-resets").into());
+                }
+                label
+            }
+            MenuCommand::PropertyOption(i) => {
+                let value = match self.overlays.context_menu.as_ref().map(|m| &m.target) {
+                    Some(MenuTarget::NoteProperty(menu)) => {
+                        menu.options.get(i).map_or("", String::as_str)
+                    }
+                    _ => "",
+                };
+                MenuLabel::plain(value)
+            }
+            MenuCommand::PropertyToggleListStyle => {
+                let label = match self.overlays.context_menu.as_ref().map(|m| &m.target) {
+                    Some(MenuTarget::NoteProperty(menu)) if menu.block_list => {
+                        t!("properties-list-to-inline")
+                    }
+                    Some(MenuTarget::NoteProperty(_)) => t!("properties-list-to-block"),
+                    _ => t!("properties-toggle-list-style"),
+                };
+                MenuLabel::plain(label)
+            }
+            MenuCommand::SwitchNotebookWorkspace(i)
+            | MenuCommand::OpenNotebookWorkspaceInNewWindow(i) => {
+                let Some(MenuTarget::NotebookWorkspaces { roots, .. }) =
+                    self.overlays.context_menu.as_ref().map(|menu| &menu.target)
+                else {
+                    return MenuLabel::plain("");
+                };
+                let Some(path) = roots.get(i) else {
+                    return MenuLabel::plain("");
+                };
+                let full = momark_editor::display_path(path, None);
+                if i == 0 {
+                    return MenuLabel {
+                        title: full.replace(['\n', '\r', '\t'], " "),
+                        detail: None,
+                        subtitle: None,
+                        tooltip: Some(full),
+                    };
+                }
+                let name = momark_editor::display_name(path);
+                let duplicate = roots
+                    .iter()
+                    .filter(|p| momark_editor::display_name(p) == name)
+                    .count()
+                    > 1;
+                MenuLabel {
+                    title: name.replace(['\n', '\r', '\t'], " "),
+                    detail: None,
+                    subtitle: path
+                        .parent()
+                        .filter(|_| duplicate)
+                        .map(|p| momark_editor::display_path(p, None)),
+                    tooltip: Some(full),
+                }
+            }
+            MenuCommand::ThemeBuiltin(i) => {
+                let dark = matches!(
+                    self.overlays.context_menu.as_ref().map(|m| &m.target),
+                    Some(MenuTarget::DarkTheme)
+                );
+                let title = crate::theme::registry::ThemeRegistry::builtins(dark)
+                    .get(i)
+                    .map(|t| t.meta.name.as_str())
+                    .unwrap_or_default();
+                MenuLabel::plain(title)
+            }
+            MenuCommand::ThemeCustom(index) => {
+                let raw = self
+                    .themes
+                    .custom_by_index(index)
+                    .map(|t| t.meta.name.as_str())
+                    .unwrap_or_default();
+                let title: String = raw
+                    .chars()
+                    .filter_map(|c| match c {
+                        '\n' | '\r' | '\t' => Some(' '),
+                        c if c.is_control()
+                            || matches!(
+                                c,
+                                '\u{061C}'
+                                    | '\u{200E}'
+                                    | '\u{200F}'
+                                    | '\u{202A}'..='\u{202E}'
+                                    | '\u{2066}'..='\u{2069}'
+                            ) =>
+                        {
+                            None
+                        }
+                        c => Some(c),
+                    })
+                    .collect();
+                MenuLabel::plain(&title)
+            }
+            MenuCommand::ExportPreset(index) => {
+                let title = self.export_preset_label(index);
+                MenuLabel::plain(title.as_ref())
+            }
+            MenuCommand::DefaultFileLocationPreset(index) => {
+                if let Some((name, path)) = self.default_file_location_options().get(index) {
+                    MenuLabel {
+                        title: name.clone(),
+                        detail: None,
+                        subtitle: None,
+                        tooltip: Some(crate::system::abbreviate_home(path)),
+                    }
+                } else {
+                    MenuLabel::plain("")
+                }
+            }
+            MenuCommand::SettingsExternalLocale(index) => {
+                let title = self
+                    .extensions
+                    .localizations
+                    .get(index)
+                    .map(|l| l.name.as_str())
+                    .unwrap_or_default();
+                MenuLabel::plain(title)
+            }
+            MenuCommand::ExtensionKeymap(index) => {
+                let title = self
+                    .extensions
+                    .keymaps
+                    .get(index)
+                    .map(|k| k.title.as_str())
+                    .unwrap_or_default();
+                MenuLabel::plain(title)
+            }
+            MenuCommand::OpenRecent(i) => self.recent_label(i),
+            MenuCommand::OpenFiles
+                if matches!(
+                    self.overlays.context_menu.as_ref().map(|m| &m.target),
+                    Some(MenuTarget::RecentFolder(_) | MenuTarget::SyncFolder(_))
+                ) =>
+            {
+                MenuLabel::plain(t!("cmd-open-selected"))
+            }
+            MenuCommand::GroupFolder(i, j) => self.group_folder_label(i, j),
+            MenuCommand::ShowTab(i) => self.tab_list_label(i),
+            MenuCommand::TerminalDock => {
+                let title = if self.terminal_right() {
+                    t!("terminal-dock-bottom")
+                } else {
+                    t!("terminal-dock-right")
+                };
+                MenuLabel {
+                    title: title.to_owned(),
+                    detail: None,
+                    subtitle: None,
+                    tooltip: None,
+                }
+            }
+            MenuCommand::NewTerminalShell(i) => {
+                let shell = self.terminal_shell_list().into_iter().nth(i);
+                MenuLabel {
+                    title: shell.as_ref().map(|s| s.name.clone()).unwrap_or_default(),
+                    detail: None,
+                    subtitle: shell.map(|s| s.command),
+                    tooltip: None,
+                }
+            }
+            MenuCommand::MarkdownFontSize(Some(i)) => {
+                match crate::layout::font_size_option_parts(i) {
+                    Some((tier, value)) => MenuLabel::with_detail(tier, value),
+                    None => MenuLabel::plain(""),
+                }
+            }
+            MenuCommand::LineHeight(Some(i)) => match crate::layout::line_height_option_parts(i) {
+                Some((tier, value)) => MenuLabel::with_detail(tier, value),
+                None => MenuLabel::plain(""),
+            },
+            MenuCommand::LetterSpacing(Some(i)) => {
+                match crate::layout::letter_spacing_option_parts(i) {
+                    Some((tier, value)) => MenuLabel::with_detail(tier, value),
+                    None => MenuLabel::plain(""),
+                }
+            }
+            MenuCommand::ContentWidth(Some(i)) => {
+                match crate::layout::content_width_option_parts(i) {
+                    Some((tier, value)) => MenuLabel::with_detail(tier, value),
+                    None => MenuLabel::plain(""),
+                }
+            }
+            MenuCommand::ContentWidthFull => {
+                let (tier, value) = crate::layout::content_width_full_parts();
+                MenuLabel::with_detail(tier, value)
+            }
+            MenuCommand::ParagraphSpacing(Some(i)) => {
+                match crate::layout::paragraph_spacing_option_parts(i) {
+                    Some((tier, value)) => MenuLabel::with_detail(tier, value),
+                    None => MenuLabel::plain(""),
+                }
+            }
+            MenuCommand::DefaultShell(Some(i)) => {
+                let shell = self.terminal.shells.get(i);
+                MenuLabel {
+                    title: shell.map(|s| s.name.clone()).unwrap_or_default(),
+                    detail: None,
+                    subtitle: shell.map(|s| s.command.clone()),
+                    tooltip: None,
+                }
+            }
+            MenuCommand::FontDefault
+                if matches!(
+                    &self.overlays.context_menu,
+                    Some(ContextMenu {
+                        target: MenuTarget::Font(Setting::TerminalFont),
+                        ..
+                    })
+                ) =>
+            {
+                MenuLabel {
+                    title: t!("settings-terminal-font-default").to_owned(),
+                    detail: None,
+                    subtitle: None,
+                    tooltip: None,
+                }
+            }
+            MenuCommand::OpenRecentInNewWindow(_)
+                if matches!(
+                    self.overlays.context_menu.as_ref().map(|m| &m.target),
+                    Some(MenuTarget::RecentFolder(_))
+                ) =>
+            {
+                MenuLabel::plain(t!("menu-open-in-new-window"))
+            }
+            MenuCommand::OpenRecentInNewWindow(i) => {
+                let label = self.recent_label(i);
+                MenuLabel {
+                    title: t!("menu-open-recent-in-new-window", name = &label.title),
+                    ..label
+                }
+            }
+            MenuCommand::BaseGroupProperty(i) => {
+                let value = match self.overlays.context_menu.as_ref().map(|m| &m.target) {
+                    Some(MenuTarget::Base(menu)) => {
+                        menu.note_keys.get(i).map_or("", String::as_str)
+                    }
+                    _ => "",
+                };
+                MenuLabel::plain(value)
+            }
+            _ => MenuLabel::plain(command.label()),
+        }
+    }
+
+    /// 返回标签列表第 `i` 项的菜单文字。
+    ///
+    /// 标题为标签上的名字；存在同名标签时，标题下方以小字显示标签栏所标的上级目录，
+    /// 用于区分同名文件。完整路径显示在悬停提示中（主目录显示为 `~`）。
+    fn tab_list_label(&self, i: usize) -> MenuLabel {
+        let docs = &self.editor.documents;
+        let Some(doc) = docs.get(i) else {
+            return MenuLabel::plain("");
+        };
+        MenuLabel {
+            title: doc.name().into_owned(),
+            detail: None,
+            subtitle: crate::app::workspace::tab_names::tab_folder(docs, i),
+            tooltip: doc
+                .path
+                .as_deref()
+                .map(|p| momark_editor::display_path(p, None)),
+        }
+    }
+}

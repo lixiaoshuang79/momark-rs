@@ -1,0 +1,833 @@
+//! 主题清单与颜色变量解析。
+
+use std::{collections::BTreeMap, fmt, ops::RangeInclusive};
+
+use serde::Deserialize;
+use toml::{Table, Value};
+
+use crate::{
+    CodeStyle, DocColors, HeadingAlign, HeadingRule, LinkUnderline, ListBullet, Palette,
+    QuoteStyle, Rgba, Scheme, TableStyle, Theme, ThemeFonts, ThemeMeta, ThemeVariant, Tokens,
+    TypesetStyle, contrast, mix, readable,
+};
+
+/// 主题清单错误。
+#[derive(Debug)]
+pub struct ManifestError(String);
+
+impl fmt::Display for ManifestError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for ManifestError {}
+
+type Result<T> = std::result::Result<T, ManifestError>;
+
+/// 已解码的 TOML 清单。
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Manifest {
+    schema_version: u32,
+    id: String,
+    name: String,
+    version: String,
+    author: Option<String>,
+    description: Option<String>,
+    color_scheme: Scheme,
+    palette: Option<RawPalette>,
+    chrome: Option<BTreeMap<String, String>>,
+    syntax: Option<BTreeMap<String, String>>,
+    ansi: Option<[String; 16]>,
+    light: Option<Variant>,
+    dark: Option<Variant>,
+    #[serde(default)]
+    typography: Typography,
+    #[serde(default)]
+    elements: BTreeMap<String, Table>,
+    #[serde(default)]
+    fonts: Vec<Font>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Variant {
+    palette: RawPalette,
+    chrome: Option<BTreeMap<String, String>>,
+    syntax: Option<BTreeMap<String, String>>,
+    ansi: Option<[String; 16]>,
+    #[serde(default)]
+    elements: BTreeMap<String, Table>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawPalette {
+    frame: String,
+    card: String,
+    text: String,
+    text_muted: String,
+    accent: String,
+    popup: Option<String>,
+    text_dim: Option<String>,
+    accent_fill: Option<String>,
+    selection: Option<String>,
+    error: Option<String>,
+    warning: Option<String>,
+    tinted_tab: Option<bool>,
+    gutter: Option<[String; 2]>,
+    git: Option<[String; 4]>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Typography {
+    body_font: Option<Families>,
+    body_latin_font: Option<Families>,
+    body_cjk_font: Option<Families>,
+    heading_font: Option<Families>,
+    heading_latin_font: Option<Families>,
+    heading_cjk_font: Option<Families>,
+    mono_font: Option<Families>,
+    mono_latin_font: Option<Families>,
+    mono_cjk_font: Option<Families>,
+    emphasis_font: Option<Families>,
+    font_size: Option<f32>,
+    line_height: Option<f32>,
+    letter_spacing: Option<f32>,
+    paragraph_gap: Option<f32>,
+    content_width: Option<u16>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Families {
+    Single(String),
+    List(Vec<String>),
+}
+
+const MAX_NAME_CHARS: usize = 128;
+const MAX_AUTHOR_CHARS: usize = 128;
+const MAX_DESCRIPTION_CHARS: usize = 512;
+const MAX_FONT_NAME_CHARS: usize = 128;
+const MAX_FONT_LIST_ITEMS: usize = 16;
+const MAX_FONT_ASSETS: usize = 32;
+
+fn is_bidi_control(c: char) -> bool {
+    matches!(
+        c,
+        '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+    )
+}
+
+fn is_unsafe_text_char(c: char) -> bool {
+    c.is_control() || is_bidi_control(c)
+}
+
+fn validate_text(value: &str, field: &str, max_chars: usize, required: bool) -> Result<()> {
+    if required && value.trim().is_empty() {
+        return Err(invalid(field, "expected a display name"));
+    }
+    if value.chars().count() > max_chars {
+        return Err(invalid(field, &format!("exceeds {max_chars} characters")));
+    }
+    if value.chars().any(is_unsafe_text_char) {
+        return Err(invalid(field, "control and bidi characters are prohibited"));
+    }
+    Ok(())
+}
+
+pub(crate) fn is_safe_font_family(value: &str) -> bool {
+    !value.trim().is_empty()
+        && value.chars().count() <= MAX_FONT_NAME_CHARS
+        && !value.chars().any(|c| {
+            is_unsafe_text_char(c) || matches!(c, '<' | '>' | '"' | '\\' | ';' | '{' | '}')
+        })
+}
+
+fn validate_font_family(value: &str, field: &str) -> Result<()> {
+    if value.trim().is_empty() {
+        return Err(invalid(field, "font family must have a name"));
+    }
+    if value.chars().count() > MAX_FONT_NAME_CHARS {
+        return Err(invalid(
+            field,
+            &format!("exceeds {MAX_FONT_NAME_CHARS} characters"),
+        ));
+    }
+    if !is_safe_font_family(value) {
+        return Err(invalid(field, "font family contains prohibited characters"));
+    }
+    Ok(())
+}
+
+impl Families {
+    fn names(value: Option<Self>, field: &str) -> Result<Vec<String>> {
+        let names = match value {
+            Some(Self::Single(name)) => vec![name],
+            Some(Self::List(names)) if !names.is_empty() => names,
+            Some(Self::List(_)) => return Err(invalid(field, "expected a list of font names")),
+            None => Vec::new(),
+        };
+        if names.len() > MAX_FONT_LIST_ITEMS {
+            return Err(invalid(
+                field,
+                &format!("exceeds {MAX_FONT_LIST_ITEMS} font entries"),
+            ));
+        }
+        for name in &names {
+            validate_font_family(name, field)?;
+        }
+        Ok(names)
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Font {
+    pub family: String,
+    pub src: String,
+    pub weight: Option<u16>,
+    #[cfg_attr(
+        target_arch = "wasm32",
+        allow(dead_code, reason = "native package loading uses font assets")
+    )]
+    pub style: Option<FontStyle>,
+    #[cfg_attr(
+        target_arch = "wasm32",
+        allow(dead_code, reason = "native package loading uses fonts' licenses")
+    )]
+    pub license: Option<String>,
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum FontStyle {
+    Normal,
+    Italic,
+}
+
+fn invalid(field: &str, reason: &str) -> ManifestError {
+    ManifestError(format!("{field}: {reason}"))
+}
+
+/// 检查 ID 是否为最多 64 字符的小写点分命名空间。
+pub fn valid_id(id: &str) -> bool {
+    id.len() <= 64
+        && id.contains('.')
+        && id.split('.').all(|part| {
+            let alnum = |c: u8| c.is_ascii_lowercase() || c.is_ascii_digit();
+            part.bytes().next().is_some_and(alnum) && part.bytes().all(|b| alnum(b) || b == b'-')
+        })
+}
+
+/// 解码 TOML 主题清单。
+///
+/// # Errors
+///
+/// TOML 有语法或类型错误时返回错误。
+pub fn parse_manifest(source: &str) -> Result<Manifest> {
+    toml::from_str(source).map_err(|err| ManifestError(err.to_string()))
+}
+
+/// 解析清单的颜色和排版；实际字体文件由目录加载器检查。
+///
+/// # Errors
+///
+/// 元信息、颜色、字体声明或排版配置不合法时返回错误。
+pub fn resolve_theme(manifest: Manifest) -> Result<Theme> {
+    resolve(manifest).map(|(theme, _)| theme)
+}
+
+pub(crate) fn resolve(m: Manifest) -> Result<(Theme, Vec<Font>)> {
+    if m.schema_version != 1 {
+        return Err(invalid("schema_version", "expected 1"));
+    }
+    if !valid_id(&m.id) {
+        return Err(invalid("id", "expected a lowercase namespaced ID"));
+    }
+    validate_text(&m.name, "name", MAX_NAME_CHARS, true)?;
+    if let Some(author) = &m.author {
+        validate_text(author, "author", MAX_AUTHOR_CHARS, false)?;
+    }
+    if let Some(description) = &m.description {
+        validate_text(description, "description", MAX_DESCRIPTION_CHARS, false)?;
+    }
+    semver::Version::parse(&m.version).map_err(|e| invalid("version", &e.to_string()))?;
+    let t = m.typography;
+    let defaults = TypesetStyle::BUILTIN;
+    let style = TypesetStyle {
+        font_size: bounded(t.font_size, "typography.font_size", 12.0..=28.0)?.or(Some(16.0)),
+        line_height: bounded(t.line_height, "typography.line_height", 1.1..=2.4)?
+            .unwrap_or(defaults.line_height),
+        letter_spacing: bounded(t.letter_spacing, "typography.letter_spacing", -0.05..=0.25)?
+            .unwrap_or(defaults.letter_spacing),
+        paragraph_gap: bounded(t.paragraph_gap, "typography.paragraph_gap", 0.3..=2.5)?
+            .unwrap_or(defaults.paragraph_gap),
+        content_width: bounded(t.content_width, "typography.content_width", 480..=1600)?
+            .or(Some(720)),
+        ..defaults
+    };
+    let merge_latin = |latin, generic, field_latin, field_generic| -> Result<Vec<String>> {
+        let mut names = Families::names(latin, field_latin)?;
+        names.extend(Families::names(generic, field_generic)?);
+        Ok(names)
+    };
+    let fonts = ThemeFonts {
+        body: merge_latin(
+            t.body_latin_font,
+            t.body_font,
+            "typography.body_latin_font",
+            "typography.body_font",
+        )?,
+        body_cjk: Families::names(t.body_cjk_font, "typography.body_cjk_font")?,
+        heading: merge_latin(
+            t.heading_latin_font,
+            t.heading_font,
+            "typography.heading_latin_font",
+            "typography.heading_font",
+        )?,
+        heading_cjk: Families::names(t.heading_cjk_font, "typography.heading_cjk_font")?,
+        mono: merge_latin(
+            t.mono_latin_font,
+            t.mono_font,
+            "typography.mono_latin_font",
+            "typography.mono_font",
+        )?,
+        mono_cjk: Families::names(t.mono_cjk_font, "typography.mono_cjk_font")?,
+        emphasis: Families::names(t.emphasis_font, "typography.emphasis_font")?,
+        assets: Vec::new(),
+    };
+    if m.fonts.len() > MAX_FONT_ASSETS {
+        return Err(invalid(
+            "fonts",
+            &format!("exceeds {MAX_FONT_ASSETS} font declarations"),
+        ));
+    }
+    for font in &m.fonts {
+        validate_font_family(&font.family, "fonts.family")?;
+        if let Some(license) = &font.license {
+            validate_text(license, "fonts.license", MAX_DESCRIPTION_CHARS, false)?;
+        }
+        bounded(font.weight, "fonts.weight", 100..=900)?;
+        crate::validate::font_relative(&font.src)
+            .map_err(|reason| invalid("fonts.src", &reason))?;
+        if ![
+            &fonts.body,
+            &fonts.body_cjk,
+            &fonts.heading,
+            &fonts.heading_cjk,
+            &fonts.mono,
+            &fonts.mono_cjk,
+            &fonts.emphasis,
+        ]
+        .iter()
+        .any(|names| names.contains(&font.family))
+        {
+            return Err(invalid(
+                "fonts.family",
+                "family must appear in a typography font list",
+            ));
+        }
+    }
+    let (light, dark) = match (m.color_scheme, m.palette, m.light, m.dark) {
+        (Scheme::Auto, None, Some(light), Some(dark))
+            if m.chrome.is_none() && m.syntax.is_none() && m.ansi.is_none() =>
+        {
+            (
+                Some(
+                    light
+                        .resolve(false, style, &m.elements)
+                        .map_err(|e| invalid("light", &e.0))?,
+                ),
+                Some(
+                    dark.resolve(true, style, &m.elements)
+                        .map_err(|e| invalid("dark", &e.0))?,
+                ),
+            )
+        }
+        (Scheme::Auto, ..) => {
+            return Err(invalid(
+                "color_scheme",
+                "auto requires light and dark palettes",
+            ));
+        }
+        (mode, Some(palette), None, None) => {
+            let dark = mode == Scheme::Dark;
+            let variant = Variant {
+                palette,
+                chrome: m.chrome,
+                syntax: m.syntax,
+                ansi: m.ansi,
+                elements: BTreeMap::new(),
+            }
+            .resolve(dark, style, &m.elements)?;
+            if dark {
+                (None, Some(variant))
+            } else {
+                (Some(variant), None)
+            }
+        }
+        _ => {
+            return Err(invalid(
+                "palette",
+                "single-mode themes require a top-level palette",
+            ));
+        }
+    };
+    Ok((
+        Theme {
+            meta: ThemeMeta {
+                id: m.id,
+                name: m.name,
+                version: m.version,
+                author: m.author,
+                description: m.description,
+                scheme: m.color_scheme,
+            },
+            light,
+            dark,
+            fonts,
+        },
+        m.fonts,
+    ))
+}
+
+fn bounded<T: PartialOrd + fmt::Display>(
+    value: Option<T>,
+    field: &str,
+    range: RangeInclusive<T>,
+) -> Result<Option<T>> {
+    if value.as_ref().is_some_and(|v| !range.contains(v)) {
+        return Err(invalid(
+            field,
+            &format!("expected {}..={}", range.start(), range.end()),
+        ));
+    }
+    Ok(value)
+}
+
+fn literal(value: &str, field: &str) -> Result<Rgba> {
+    let parse = || {
+        if let Some(hex) = value.strip_prefix('#') {
+            if !matches!(hex.len(), 6 | 8) || !hex.bytes().all(|c| c.is_ascii_hexdigit()) {
+                return None;
+            }
+            let number = u32::from_str_radix(hex, 16).ok()?;
+            return Some(if hex.len() == 6 {
+                Rgba::hex(number)
+            } else {
+                Rgba::hex(number >> 8).alpha((number & 255) as f32 / 255.0)
+            });
+        }
+        let mut fields = value
+            .strip_prefix("rgba(")?
+            .strip_suffix(')')?
+            .split(',')
+            .map(str::trim);
+        let mut rgb = 0u32;
+        for _ in 0..3 {
+            let channel = fields.next()?;
+            if channel.len() > 3 || !channel.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            rgb = (rgb << 8) | u32::from(channel.parse::<u8>().ok()?);
+        }
+        let raw_alpha = fields.next()?;
+        if fields.next().is_some() {
+            return None;
+        }
+        let (whole, fraction) = raw_alpha.split_once('.').unwrap_or((raw_alpha, ""));
+        let digits = |s: &str| s.bytes().all(|b| b.is_ascii_digit());
+        match whole {
+            "" if !fraction.is_empty() && digits(fraction) => {}
+            "0" if digits(fraction) => {}
+            "1" if fraction.bytes().all(|b| b == b'0') => {}
+            _ => return None,
+        }
+        let alpha = raw_alpha.parse::<f32>().ok()?;
+        Some(Rgba::hex(rgb).alpha(alpha))
+    };
+    parse().ok_or_else(|| invalid(field, "expected #RRGGBB, #RRGGBBAA or rgba(r, g, b, a)"))
+}
+
+fn semantic(value: &str, field: &str, base: &Tokens, border: Rgba) -> Result<Rgba> {
+    Ok(match value {
+        "$frame" => base.frame,
+        "$card" => base.card,
+        "$popup" => base.popup,
+        "$text" => base.text,
+        "$text_muted" => base.text_muted,
+        "$text_dim" => base.text_dim,
+        "$accent" => base.accent,
+        "$accent_fill" => base.accent_fill,
+        "$border" => border,
+        unknown if unknown.starts_with('$') => return Err(invalid(field, "unknown color token")),
+        _ => literal(value, field)?,
+    })
+}
+
+fn list<const N: usize>(raw: &[String; N], field: &str) -> Result<[Rgba; N]> {
+    let mut result = [crate::BLACK; N];
+    for (i, item) in raw.iter().enumerate() {
+        result[i] = literal(item, &format!("{field}[{i}]"))?;
+    }
+    Ok(result)
+}
+
+impl RawPalette {
+    fn resolve(&self, dark: bool) -> Result<Tokens> {
+        let base = if dark {
+            &crate::MOMARK_NIGHT
+        } else {
+            &crate::MOMARK_DAY
+        };
+        let field = |name: &str, value: &str| literal(value, &format!("palette.{name}"));
+        let optional = |name: &str, value: &Option<String>, default: Rgba| {
+            value
+                .as_deref()
+                .map_or(Ok(default), |value| field(name, value))
+        };
+        let card = field("card", &self.card)?;
+        let text = field("text", &self.text)?;
+        let accent = field("accent", &self.accent)?;
+        let text_muted = field("text_muted", &self.text_muted)?;
+        let dim = optional("text_dim", &self.text_dim, mix(text, card, 0.52))?;
+        let ink = crate::WHITE;
+        let accent_fill = if contrast(accent, ink) >= 4.5 {
+            accent
+        } else if accent.alpha(1.0) == ink {
+            crate::BLACK
+        } else {
+            readable(accent, ink, 4.5)
+        };
+        Ok(Tokens {
+            dark,
+            frame: field("frame", &self.frame)?,
+            card,
+            popup: optional("popup", &self.popup, card)?,
+            text,
+            text_muted,
+            text_dim: dim,
+            accent,
+            accent_fill: optional("accent_fill", &self.accent_fill, accent_fill.alpha(1.0))?,
+            selection: optional("selection", &self.selection, accent.alpha(0.24))?,
+            gutter: self
+                .gutter
+                .as_ref()
+                .map(|v| list(v, "palette.gutter"))
+                .transpose()?
+                .unwrap_or([dim, text_muted]),
+            error: optional("error", &self.error, base.error)?,
+            warning: optional("warning", &self.warning, base.warning)?,
+            git: self
+                .git
+                .as_ref()
+                .map(|v| list(v, "palette.git"))
+                .transpose()?
+                .unwrap_or([
+                    base.diff_modified.mark,
+                    base.git_added,
+                    base.git_deleted,
+                    base.git_conflict,
+                ]),
+            tinted_tab: self.tinted_tab.unwrap_or(true),
+            syntax: [
+                text,
+                base.syntax_keyword,
+                base.syntax_builtin,
+                base.syntax_string,
+                base.syntax_number,
+                base.syntax_comment,
+                base.syntax_function,
+                base.syntax_decorator,
+                base.syntax_property,
+            ],
+            ansi: base.ansi,
+        })
+    }
+}
+
+impl Variant {
+    fn resolve(
+        &self,
+        dark: bool,
+        mut style: TypesetStyle,
+        shared: &BTreeMap<String, Table>,
+    ) -> Result<ThemeVariant> {
+        let tokens = self.palette.resolve(dark)?;
+        let mut palette = Palette::build(tokens);
+        let derived_border = palette.border;
+        for (key, value) in self.chrome.iter().flatten() {
+            let field = format!("chrome.{key}");
+            let target = match key.as_str() {
+                "sidebar_bg" => &mut palette.sidebar_bg,
+                "editor_bg" => &mut palette.editor_bg,
+                "tab_fill" => &mut palette.tab_fill,
+                "border" => &mut palette.border,
+                "hover" => &mut palette.hover,
+                "selected" => &mut palette.selected,
+                "caret" => &mut palette.caret,
+                "scrollbar" => &mut palette.scrollbar,
+                _ => return Err(invalid(&field, "unknown field")),
+            };
+            *target = semantic(value, &field, &tokens, derived_border)?;
+        }
+        for (key, value) in self.syntax.iter().flatten() {
+            let field = format!("syntax.{key}");
+            let target = match key.as_str() {
+                "text" => &mut palette.syntax_text,
+                "keyword" => &mut palette.syntax_keyword,
+                "builtin" => &mut palette.syntax_builtin,
+                "string" => &mut palette.syntax_string,
+                "number" => &mut palette.syntax_number,
+                "comment" => &mut palette.syntax_comment,
+                "function" => &mut palette.syntax_function,
+                "decorator" => &mut palette.syntax_decorator,
+                "property" => &mut palette.syntax_property,
+                _ => return Err(invalid(&field, "unknown field")),
+            };
+            *target = semantic(value, &field, &tokens, palette.border)?;
+        }
+        if let Some(ansi) = &self.ansi {
+            palette.ansi = list(ansi, "ansi")?;
+        }
+        let mut colors = DocColors::default();
+        let parse = |value: &str, field: &str| semantic(value, field, &tokens, palette.border);
+        apply_elements(shared, false, &mut style, &mut colors, parse)?;
+        apply_elements(&self.elements, true, &mut style, &mut colors, parse)?;
+        Ok(ThemeVariant {
+            palette,
+            colors,
+            style,
+        })
+    }
+}
+
+fn apply_elements(
+    elements: &BTreeMap<String, Table>,
+    colors_only: bool,
+    style: &mut TypesetStyle,
+    colors: &mut DocColors,
+    parse: impl Fn(&str, &str) -> Result<Rgba>,
+) -> Result<()> {
+    let heading_idx = |name: &str| {
+        ["h1", "h2", "h3", "h4", "h5", "h6"]
+            .iter()
+            .position(|h| *h == name)
+    };
+    for (section, table) in elements
+        .iter()
+        .filter(|(name, _)| *name == "headings")
+        .chain(elements.iter().filter(|(name, _)| *name != "headings"))
+    {
+        let heading = heading_idx(section);
+        if heading.is_none()
+            && !matches!(
+                section.as_str(),
+                "headings"
+                    | "blockquote"
+                    | "inline_code"
+                    | "code_block"
+                    | "table"
+                    | "list"
+                    | "hr"
+                    | "link"
+                    | "strong"
+                    | "em"
+                    | "mark"
+                    | "alerts"
+            )
+        {
+            return Err(invalid(&format!("elements.{section}"), "unknown section"));
+        }
+        for (key, v) in table {
+            let field = format!("elements.{section}.{key}");
+            let bad = || invalid(&field, "invalid value");
+            let string = || v.as_str().ok_or_else(bad);
+            let color = || parse(string()?, &field).map(Some);
+            let geom = || {
+                if colors_only {
+                    Err(invalid(&field, "variant overrides may only set colors"))
+                } else {
+                    Ok(())
+                }
+            };
+            let number = |range| {
+                geom()?;
+                let n = match v {
+                    Value::Float(n) => *n as f32,
+                    Value::Integer(n) => *n as f32,
+                    _ => return Err(bad()),
+                };
+                bounded(Some(n), &field, range)?;
+                Ok(n)
+            };
+            let weight = || {
+                geom()?;
+                let n = v.as_integer().ok_or_else(bad)?;
+                Ok(bounded(Some(n), &field, 100..=900)?.map(|n| n as u16))
+            };
+            let dim = || number(0.0..=128.0);
+            let margin = || number(0.0..=8.0).map(Some);
+            let mode = || {
+                geom()?;
+                string()
+            };
+            match (section.as_str(), key.as_str()) {
+                ("headings", "color") => colors.headings.fill(color()?),
+                ("headings", "line_height") => {
+                    let n = number(1.0..=2.0)?;
+                    for h in &mut style.headings {
+                        h.line_height = n;
+                    }
+                }
+                ("headings", "weight") => {
+                    let n = weight()?;
+                    for h in &mut style.headings {
+                        h.weight = n;
+                    }
+                }
+                ("headings", "align") => {
+                    let align = match mode()? {
+                        "left" => HeadingAlign::Left,
+                        "center" => HeadingAlign::Center,
+                        _ => return Err(bad()),
+                    };
+                    for h in &mut style.headings {
+                        h.align = align;
+                    }
+                }
+                ("headings", "margin_top" | "margin_bottom") => {
+                    let n = margin()?;
+                    for h in &mut style.headings {
+                        if key == "margin_top" {
+                            h.margin_top = n;
+                        } else {
+                            h.margin_bottom = n;
+                        }
+                    }
+                }
+                ("blockquote", "style") => {
+                    style.quote = match mode()? {
+                        "bar" => QuoteStyle::Bar,
+                        "plain" => QuoteStyle::Plain,
+                        "tinted" => QuoteStyle::Tinted,
+                        _ => return Err(bad()),
+                    }
+                }
+                ("blockquote", "bar_width") => style.quote_bar_width = Some(dim()?),
+                ("blockquote", "indent") => style.quote_indent = Some(dim()?),
+                ("blockquote", "radius") => style.quote_radius = dim()?,
+                ("blockquote", "color") => colors.quote_text = color()?,
+                ("blockquote", "bar_color") => colors.quote_bar = color()?,
+                ("blockquote", "bg") => colors.quote_bg = color()?,
+                ("inline_code", "color") => colors.inline_code_text = color()?,
+                ("inline_code", "bg") => colors.inline_code_bg = color()?,
+                ("inline_code", "border") => colors.inline_code_border = color()?,
+                ("inline_code", "scale") => style.inline_code_scale = number(0.6..=1.2)?,
+                ("inline_code", "radius") => style.inline_code_radius = dim()?,
+                ("code_block", "style") => {
+                    style.code = match mode()? {
+                        "flat" => CodeStyle::Flat,
+                        "outline" => CodeStyle::Outline,
+                        _ => return Err(bad()),
+                    }
+                }
+                ("code_block", "scale") => style.code_scale = number(0.6..=1.2)?,
+                ("code_block", "line_height") => style.code_line_height = number(1.0..=2.2)?,
+                ("code_block", "radius") => style.code_radius = dim()?,
+                ("code_block", "bg") => colors.code_bg = color()?,
+                ("code_block", "border") => colors.code_border = color()?,
+                ("table", "style") => {
+                    style.table = match mode()? {
+                        "grid" => TableStyle::Grid,
+                        "horizontal" => TableStyle::Horizontal,
+                        "striped" => TableStyle::Striped,
+                        "grid_striped" => TableStyle::GridStriped,
+                        "cells" => TableStyle::Cells,
+                        _ => return Err(bad()),
+                    }
+                }
+                ("table", "scale") => style.table_scale = number(0.6..=1.2)?,
+                ("table", "radius") => style.table_radius = dim()?,
+                ("table", "header_bg") => colors.table_head = color()?,
+                ("table", "header_color") => colors.table_head_text = color()?,
+                ("table", "stripe_bg") => colors.table_stripe = color()?,
+                ("table", "border") => colors.table_border = color()?,
+                ("table", "line") => colors.table_line = color()?,
+                ("list", "bullet") => {
+                    style.list_bullet = match mode()? {
+                        "disc" => ListBullet::Disc,
+                        "dash" => ListBullet::Dash,
+                        "square" => ListBullet::Square,
+                        _ => return Err(bad()),
+                    }
+                }
+                ("list", "color") => colors.list_marker = color()?,
+                ("list", "indent") => style.list_indent = Some(number(1.0..=4.0)?),
+                ("list", "gap") => style.list_gap = Some(number(0.0..=1.5)?),
+                ("hr", "height") => style.hr_height = dim()?,
+                ("hr", "margin") => style.hr_margin = margin()?,
+                ("hr", "color") => colors.hr = color()?,
+                ("link", "color") => colors.link = color()?,
+                ("link", "underline") => {
+                    style.link_underline = match mode()? {
+                        "always" => LinkUnderline::Always,
+                        "hover" => LinkUnderline::Hover,
+                        "none" => LinkUnderline::None,
+                        _ => return Err(bad()),
+                    }
+                }
+                ("strong", "color") => colors.strong = color()?,
+                ("strong", "weight") => style.strong_weight = weight()?,
+                ("em", "style") => {
+                    style.em_font = match mode()? {
+                        "italic" => false,
+                        "font" => true,
+                        _ => return Err(bad()),
+                    }
+                }
+                ("em", "color") => colors.em = color()?,
+                ("mark", "bg") => colors.mark_bg = color()?,
+                ("mark", "color") => colors.mark_text = color()?,
+                ("alerts", name) => {
+                    let i = ["note", "tip", "important", "warning", "caution"]
+                        .iter()
+                        .position(|n| *n == name)
+                        .ok_or_else(|| invalid(&field, "unknown field"))?;
+                    colors.alerts[i] = color()?;
+                }
+                (_, name) if let Some(i) = heading => match name {
+                    "scale" => style.headings[i].scale = number(0.7..=4.0)?,
+                    "weight" => style.headings[i].weight = weight()?,
+                    "line_height" => style.headings[i].line_height = number(1.0..=2.0)?,
+                    "color" => colors.headings[i] = color()?,
+                    "rule_color" => colors.heading_rules[i] = color()?,
+                    "margin_top" => style.headings[i].margin_top = margin()?,
+                    "margin_bottom" => style.headings[i].margin_bottom = margin()?,
+                    "align" => {
+                        style.headings[i].align = match mode()? {
+                            "left" => HeadingAlign::Left,
+                            "center" => HeadingAlign::Center,
+                            _ => return Err(bad()),
+                        }
+                    }
+                    "rule" => {
+                        style.headings[i].rule = match mode()? {
+                            "none" => HeadingRule::None,
+                            "below" => HeadingRule::Below,
+                            "double" => HeadingRule::Double,
+                            "left_bar" => HeadingRule::LeftBar,
+                            _ => return Err(bad()),
+                        }
+                    }
+                    _ => return Err(invalid(&field, "unknown field")),
+                },
+                _ => return Err(invalid(&field, "unknown field")),
+            }
+        }
+    }
+    Ok(())
+}

@@ -1,0 +1,320 @@
+//! Markdown 预览的排版和绘制，字号与间距都按逻辑像素算。
+//!
+//! 正文是编辑器字号的 16/13 倍。段距、行高和标题层级由 `momark-typeset` 统一；
+//! 排版要量字宽，所以在绘制
+//! 时进行，结果按顶层块缓存（[`Laid`]）：文字改了只重排变了的块，宽度、字号、配色或图片大小
+//! 变了才整份重排。换行时不在「，。」这类标点前面、「（“」这类标点后面断。
+
+use momark_i18n::t;
+#[allow(unused_imports)]
+use momark_render::{Color, FontKind, Frame, Rect};
+use momark_typeset::Item;
+
+#[allow(unused_imports)]
+use crate::app::preview::markdown::TableBar;
+use crate::app::preview::markdown::properties::popup::PropertyInput;
+#[allow(unused_imports)]
+use crate::app::{App, Focus, ScrollArea};
+#[allow(unused_imports)]
+use crate::icons;
+use crate::layout::drawn_scroll;
+use crate::theme::Palette;
+
+mod block_handles;
+mod caret;
+mod decorations;
+mod items;
+mod layout_pass;
+mod line_numbers;
+mod math_preview;
+mod post_pass;
+mod resize;
+mod selection;
+pub(crate) mod table;
+mod toolbar;
+mod viewer;
+
+#[allow(unused_imports)]
+pub(crate) use items::copy_button;
+pub(in crate::view) use viewer::{draw_diagram_view, draw_standalone_mermaid};
+
+use crate::app::preview::markdown::laid::*;
+
+pub(super) type Point = (f32, f32, f32);
+
+/// 表格被裁掉的一侧渐隐的宽度（逻辑像素），与标签栏两端的渐隐（`TAB_FADE`）相同。
+const TABLE_FADE: f32 = 24.0;
+
+/// 在 `area`（窗口坐标，逻辑像素）里画当前文档的 Markdown 预览，分栏时是右半边，只看预览时
+/// 是整个编辑区。
+///
+/// 排版结果和光标位置写回 `app.preview.markdown`，可点击范围记入 `app.hits`；需要读取的图片记进请求，下一帧再画。
+pub(in crate::view) fn draw(app: &mut App, frame: &mut Frame<'_>, area: Rect) {
+    draw_content(app, frame, area);
+    // 墨记主题点击标签切换后的正文入场：整块内容横向滑入并回弹，底色不动、裁剪在编辑区内。
+    if let Some((dx, opacity)) = crate::app::animation::tab_enter_pose(app.motion.tab_enter) {
+        let shot = frame.snapshot(area);
+        frame.rect(area, app.palette.editor_bg);
+        frame.blend_snapshot_transformed(
+            &shot,
+            (area.x, area.y),
+            (dx, 0.0),
+            1.0,
+            0.0,
+            opacity,
+            area,
+        );
+    }
+}
+
+fn draw_content(app: &mut App, frame: &mut Frame<'_>, area: Rect) {
+    let p = &{ app.palette };
+    frame.rect(area, p.editor_bg);
+    let md = &mut app.preview.markdown;
+    md.area = area;
+    let prev_scroll = md.scroll().min(md.max_scroll());
+    if app
+        .editor
+        .active()
+        .and_then(|doc| doc.path.as_deref())
+        .is_some_and(|path| app.note_in_library(path))
+    {
+        app.ensure_note_links();
+    }
+    // 可编辑的预览在排版之前取得当前文字的解析结果，本帧即按最新的结构显示。
+    app.parse_markdown_inline();
+    app.sync_markdown_decorations();
+    // 第一次解析还没回来：先留空。
+    let Some(parsed) = app.preview.markdown.session.parsed.clone() else {
+        return;
+    };
+    let block_selected = app.active_block_selection().is_some();
+    let layout_pass::LayoutOutcome {
+        mut laid,
+        still,
+        before,
+        key,
+        pad,
+        left,
+        blank,
+    } = layout_pass::resolve_layout(app, frame, area, &parsed, prev_scroll, block_selected);
+
+    crate::frame_log::time_layout(|| {
+        laid.place(left, pad, app.live_upstream());
+        laid.set_viewport((area.x + pad) - left, (area.right() - pad) - left);
+    });
+    app.preview.markdown.height = laid.height + pad * 2.0;
+    if app.markdown_live() && app.virtual_tail_active() {
+        let (_, tail_y, tail_h) = App::virtual_tail_caret_point(&laid);
+        app.preview.markdown.height = app.preview.markdown.height.max(tail_y + tail_h + pad);
+    }
+    // 可编辑的预览与编辑区相同：内容高于一屏时，最后一行下方可以滚出一段空白。
+    if app.markdown_live() && app.preview.markdown.height > area.h {
+        app.preview.markdown.height += area.h * crate::layout::OVERSCROLL;
+    }
+    app.keep_markdown_caret_still(still, &laid);
+    app.preview.markdown.session.mount_view(laid);
+    app.follow_live_caret();
+    // 分栏时右边跟着左边滚；刚换成只看预览时对齐一次。
+    let split = area != app.layout.editor;
+    if split {
+        app.sync_markdown_scroll();
+    } else {
+        app.align_markdown_once();
+    }
+    app.scroll_to_pending_anchor();
+    app.scroll_to_pending_source_jump();
+    app.hold_book_place();
+    // `layout` 刚在上面放进去，取出时一定存在。
+    let mut laid = app
+        .preview
+        .markdown
+        .session
+        .layout
+        .take()
+        .expect("刚放进去");
+
+    let scroll = app.clamp_markdown_scroll(laid.pending());
+    let origin_y = laid.origin_y(area.y, scroll);
+    if let Some((before, slide)) = before {
+        let muted = p.text_muted;
+        let moves = laid.motion_from(&before, scroll, muted, slide);
+        app.start_markdown_motion(moves);
+    }
+    let motion = app.preview.markdown.motion.take();
+    // 拖着选文字时不出复制按钮。
+    let mouse = if !app.dragging() {
+        app.mouse()
+    } else {
+        (f32::NAN, f32::NAN)
+    };
+    // 分栏时标出编辑区光标所在的行，便于对照两侧的位置；键盘焦点在预览上时不标出。
+    let caret = (split && !app.preview.markdown.focused)
+        .then(|| app.markdown_caret_source())
+        .flatten()
+        .and_then(|source| laid.caret_point(source));
+    // 可编辑的预览：文字光标和选区（原文位置），画在预览上。在预览上点过、移过光标或者打过
+    // 字之后才显示光标；刚打开、只是阅读时不显示，光标停在文首也不会落在居中的图片旁边。
+    let editing = app.live_caret_shown();
+    let live_caret = (app.markdown_live() && !block_selected && editing)
+        .then(|| app.live_caret_source())
+        .flatten();
+    if let Some(source) = live_caret {
+        laid.follow_caret(source);
+    }
+    let live_selection = (app.markdown_live() && !block_selected)
+        .then(|| {
+            let doc = app.editor.active()?;
+            let rope = doc.text().rope()?;
+            let (a, b) = (doc.selection.from(), doc.selection.to());
+            let byte = |c: usize| rope.char_to_byte(c.min(rope.len_chars()));
+            Some((byte(a), byte(b)))
+        })
+        .flatten()
+        .filter(|(a, b)| a < b);
+    let drag_paint = block_handles::prepare(
+        app,
+        frame,
+        &parsed,
+        &laid,
+        motion.as_ref(),
+        area,
+        left,
+        origin_y,
+        live_caret,
+        live_selection,
+    );
+    let selection_color = if app.focus == Focus::Editor && app.window.focused {
+        p.selection
+    } else {
+        p.selected_unfocused
+    };
+    let focus = app.markdown_focus() && app.focus == crate::app::Focus::Editor;
+    let live = app.markdown_live();
+    let can_pick_code_lang = live
+        && app
+            .editor
+            .active()
+            .is_some_and(|d| d.readonly_reason().is_none());
+    let label_size = app.fonts.ui_small;
+    let virtual_tail = live && app.virtual_tail_active();
+    let focus_blank_line = app.live_caret_on_blank_line();
+    let preedit = app.preedit_at(Focus::Editor);
+    let preedit_cursor = app.ime.prefix(preedit).chars().count();
+    let focused = live_caret
+        .filter(|&source| {
+            focus && !virtual_tail && !focus_blank_line && laid.blank_point(source).is_none()
+        })
+        .and_then(|source| laid.block_at_source(source));
+    let focus_active = focus && (live_caret.is_some() || virtual_tail);
+    let editing_yaml = !app.panes.drawing_background
+        && app
+            .overlays
+            .picker
+            .property
+            .as_ref()
+            .is_some_and(|p| p.input == PropertyInput::Source);
+    let property_hover = app.overlays.context_menu.is_none()
+        && !app.settings.open
+        && !(app
+            .overlays
+            .picker
+            .property
+            .as_ref()
+            .is_some_and(|p| p.calendar() || p.choices())
+            && app.layout.picker.contains(mouse.0, mouse.1));
+    let active_property = app.overlays.picker.property.as_ref().and_then(|p| p.row());
+
+    let drawn = {
+        let md = &app.preview.markdown;
+        let selection = md
+            .selection
+            .map(|(a, b)| (a.min(b), a.max(b)))
+            .filter(|(a, b)| a < b);
+        // 查找条在查预览的文字时，标出匹配（可编辑预览的查找匹配已统一走 `DecorationLayer::Search`）。
+        let search_bar = &app.bars.search;
+        let search = (app.layout.search.h > 0.0
+            && md.find_doc.is_some()
+            && search_bar.document() == md.find_doc.as_ref().map(|d| d.id))
+        .then(|| (search_bar, search_bar.current_match()));
+        let ctx = items::BlockDrawCtx {
+            palette: p,
+            laid: &laid,
+            md,
+            motion: motion.as_ref(),
+            drag_paint: drag_paint.as_ref(),
+            search,
+            selection,
+            live_selection,
+            selection_color,
+            live_caret,
+            focused,
+            focus_active,
+            live,
+            can_pick_code_lang,
+            code_lang_badge: app.theme_variant().style.code_lang_badge,
+            momark: app.ui_tokens.is_momark,
+            label_size,
+            key_width: key.width,
+            left,
+            origin_y,
+            area,
+            mouse,
+            editing_yaml,
+            property_hover,
+            active_property,
+        };
+        items::draw_blocks(frame, &ctx, &mut app.hits)
+    };
+
+    let live_point = caret::resolve_live_caret_point(
+        &laid,
+        &parsed,
+        motion.as_ref(),
+        live_caret,
+        (key.base, pad, blank, virtual_tail),
+        preedit_cursor,
+    );
+    app.preview.markdown.session.mount_view(laid);
+    app.preview.markdown.motion = motion;
+    caret::draw_live_caret_overlay(
+        app,
+        frame,
+        live_point,
+        live_selection,
+        (left, area, scroll, key.base),
+    );
+
+    let missing: Vec<_> = drawn.wanted.iter().map(|(path, _)| path.clone()).collect();
+    for (path, size) in drawn.wanted {
+        app.request_markdown_pixels(&path, size);
+    }
+    app.release_markdown_images(&drawn.images, &missing);
+
+    let laid = app
+        .preview
+        .markdown
+        .session
+        .layout
+        .take()
+        .expect("刚放进去");
+    let motion = app.preview.markdown.motion.take();
+    post_pass::draw_post_overlays(
+        app,
+        frame,
+        area,
+        laid,
+        motion,
+        (left, origin_y, scroll, pad),
+        key,
+        live,
+        live_caret,
+        live_selection,
+        caret,
+        mouse,
+        &drawn.bars,
+    );
+}
+
+#[cfg(test)]
+pub(crate) mod tests;

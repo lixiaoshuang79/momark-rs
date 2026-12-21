@@ -1,0 +1,10 @@
+# Nemo action, installed to /usr/share/nemo/actions. Text files only, as in momark-open-file.desktop.
+[Nemo Action]
+Name=Open with Momark
+Name[zh_CN]=通过 Momark 打开
+Comment=Open the selected files in Momark
+Comment[zh_CN]=在 Momark 中打开所选文件
+Exec=momark %F
+Icon-Name=momark
+Selection=notnone
+Mimetypes=text/plain;

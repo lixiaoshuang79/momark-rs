@@ -1,0 +1,54 @@
+schema_version = 1
+id = "momark.ash"
+name = "Ash"
+version = "1.0.0"
+author = "Momark"
+description = "中性石板灰阶与低饱和钴蓝强调色，适合跨日夜结构化写作。"
+color_scheme = "auto"
+
+[light.palette]
+frame = "#e9ecf0"
+card = "#f6f7f9"
+text = "#21252c"
+text_muted = "#58606e"
+accent = "#3b5b94"
+
+[dark.palette]
+frame = "#15181e"
+card = "#1d2129"
+text = "#e4e7ed"
+text_muted = "#a5adbc"
+accent = "#82a8e8"
+
+[typography]
+body_font = ["PingFang SC", "Noto Sans CJK SC"]
+heading_font = ["PingFang SC", "Noto Sans CJK SC"]
+line_height = 1.65
+content_width = 720
+
+[elements.h1]
+scale = 1.85
+rule = "none"
+
+[elements.h2]
+scale = 1.45
+rule = "none"
+
+[elements.blockquote]
+style = "tinted"
+bar_width = 2
+bar_color = "$accent"
+indent = 24
+
+[elements.link]
+underline = "hover"
+
+[elements.table]
+style = "striped"
+scale = 0.9
+
+[light.elements.mark]
+bg = "#f4e3b8"
+
+[dark.elements.mark]
+bg = "#493c28"

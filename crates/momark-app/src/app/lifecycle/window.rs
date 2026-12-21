@@ -1,0 +1,523 @@
+//! 窗口：状态、句柄、前后台、显示和隐藏。
+
+use super::*;
+
+impl App {
+    /// 是否为光标所在位置最上层的窗口。
+    ///
+    /// 只在 macOS 上查询，见 [`under_cursor`](crate::macos::under_cursor)；其他系统只把鼠标移动
+    /// 发给光标下最上层的窗口，恒为是。
+    pub(crate) fn under_cursor(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        if let Some(window) = &self.window.handle {
+            let log = &self.frame.frame_log;
+            return log.time_query(|| crate::macos::under_cursor(window));
+        }
+        true
+    }
+
+    /// 是否认为光标位于窗口内：收到过鼠标移动，且此后没有按光标离开处理。
+    pub(crate) fn cursor_inside(&self) -> bool {
+        self.pointer.cursor_inside
+    }
+
+    /// 处理光标离开窗口：清除悬停状态，并解除标签宽度的锁定。
+    pub(crate) fn cursor_left(&mut self) {
+        self.pointer.cursor_inside = false;
+        self.panels.sidebar.hovered = false;
+        self.sync_sidebar_footer();
+        if self.tabs.width_lock.take().is_some() {
+            self.request_redraw();
+        }
+        self.set_hover(Hover::None);
+    }
+
+    /// 处理双击顶栏空白处。
+    ///
+    /// macOS 上执行系统偏好中的标题栏双击动作（缩放或最小化），其他平台切换最大化。
+    pub(in crate::app) fn title_bar_double_click(&self) {
+        let Some(window) = &self.window.handle else {
+            return;
+        };
+
+        #[cfg(target_os = "macos")]
+        crate::macos::title_bar_double_click(window);
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = window;
+            self.toggle_maximized();
+        }
+    }
+
+    /// 告诉渲染器窗口是否在前台（有焦点且没有被完全遮住）：转入后台时马上把空闲的呈现缓冲
+    /// 标成可清除。
+    ///
+    /// 测量模式下窗口不激活、完全透明，系统把它当作在后台；仍按前台处理，测得的内存与平时
+    /// 使用时可比。
+    pub(super) fn update_foreground(&mut self, foreground: bool) {
+        if let Some(renderer) = &mut self.frame.renderer {
+            renderer.set_foreground(foreground || self.frame.bench.silent());
+        }
+    }
+
+    /// 设置窗口标题（程序坞和「窗口」菜单中显示的名字）。
+    ///
+    /// `AppKit` 修改标题时会重排标题栏并把那三个控制按钮恢复到默认位置，因此随后重新摆放
+    /// 一次。
+    pub(in crate::app) fn set_window_title(&self, title: &str) {
+        if let Some(window) = &self.window.handle {
+            window.set_title(title);
+        }
+        self.place_traffic_lights();
+    }
+
+    /// 点击程序坞图标重新显示关掉的窗口（`UserEvent::Reopen`）：关掉时开着目录的，重新打开该目录，
+    /// 标签和未保存的内容都恢复；目录已不存在或开在别的窗口里时只显示开始页。
+    pub(in crate::app) fn reopen_window(&mut self) {
+        let folder = self.window.reopen_folder.take();
+        self.show_window();
+        if let Some(folder) = folder
+            && self.editor.root().is_none()
+            && momark_backend::fs::is_dir(&folder)
+        {
+            self.switch_folder(&folder);
+        }
+    }
+
+    /// 隐藏窗口（macOS 上关闭窗口时）：应用留在程序坞中，点击图标时由 [`App::show_window`]
+    /// 重新显示。
+    pub(in crate::app) fn hide_window(&mut self) {
+        if let Some(window) = &self.window.handle {
+            window.set_visible(false);
+        }
+        self.window.hidden = true;
+    }
+
+    /// 打开 `targets` 里的文件（目录跳过：已经是本窗口的目录），`文件:行:列` 跳到该位置，再把
+    /// 窗口切到前台。
+    pub(crate) fn open_files(&mut self, targets: &[crate::cli::Target]) {
+        if !targets.iter().any(|t| self.is_folder(&t.path))
+            && let Some(first_file) = targets.first().map(|t| t.path.as_path())
+        {
+            let canon = momark_config::files::canonicalize(first_file)
+                .unwrap_or_else(|_| first_file.to_path_buf());
+            if self
+                .editor
+                .root()
+                .is_none_or(|root| !canon.starts_with(root))
+                && let Some(ws_root) = self.state.recorded_workspace_for(first_file)
+                && self.writing_workspace()
+                && self
+                    .link
+                    .shared
+                    .window_with(&ws_root, self.link.key)
+                    .is_none()
+                && self.switch_folder_for(&ws_root, targets)
+            {
+                self.raise();
+                return;
+            }
+        }
+        let mut opened_file = false;
+        for target in targets {
+            if self.is_folder(&target.path) {
+                continue;
+            }
+            opened_file = true;
+            // 从窗口外打开的文件总在新标签里打开，不替换正在看的文件。
+            if self.writing_workspace() {
+                self.open_file_with(&target.path, false, true);
+            } else {
+                self.open_path(&target.path);
+            }
+            if self.writing_workspace() && target.line.is_none() {
+                self.when_loaded(|app| {
+                    if app.editor.active().is_some_and(|doc| {
+                        doc.preview_kind() == Some(momark_editor::PreviewKind::Markdown)
+                            && doc.preview_mode() != momark_editor::PreviewMode::Preview
+                    }) {
+                        app.set_preview_mode(momark_editor::PreviewMode::Preview);
+                    }
+                });
+            }
+            self.note_opened_file(&target.path);
+            if let Some(line) = target.line {
+                self.jump_to(line, target.col.unwrap_or(0), 0);
+            }
+        }
+        if opened_file && self.active_is_markdown() && self.outline_view_available() {
+            if self.writing_workspace() {
+                // 墨记外壳下打开独立 Markdown 文件默认展示左侧 48px 横线标题轨，不强行展开 260px 侧栏。
+                self.sync_outline(web_time::Instant::now());
+                self.relayout();
+                self.request_redraw();
+            } else {
+                self.open_sidebar_outline_for_markdown();
+                self.panels.sidebar.motion = None;
+            }
+        } else if self.state.sidebar_outline && self.outline_view_available() {
+            if self.panels.sidebar.view == crate::layout::SidebarView::Files {
+                self.restore_sidebar_view();
+            }
+            if self.editor.workspace.is_none() && self.active_is_markdown() {
+                self.set_sidebar(true);
+            }
+        } else if self.editor.workspace.is_none() && self.panels.sidebar.visible {
+            self.set_sidebar(false);
+        }
+        self.raise();
+    }
+
+    /// 窗口是否完全看不见（见 `occluded`）；看得见时，或者测量时（窗口透明，系统当它看不见）
+    /// 为假。
+    pub(in crate::app) fn unseen(&self) -> bool {
+        self.window.occluded && !self.frame.bench.silent()
+    }
+
+    /// 窗口变得完全看不见或又看得见（`WindowEvent::Occluded`）。
+    pub(super) fn set_occluded(&mut self, occluded: bool) {
+        self.window.occluded = occluded;
+        let unseen = self.unseen();
+        if let Some(renderer) = &mut self.frame.renderer {
+            renderer.set_occluded(unseen);
+        }
+        if !occluded {
+            self.request_redraw();
+        }
+    }
+
+    /// 本窗口的字体和字形缓存，给之后新开的窗口共用；还没有渲染器时为 `None`。
+    pub(crate) fn shared_glyphs(&self) -> Option<momark_render::SharedGlyphs> {
+        if self.active_theme.fonts != momark_theme::ThemeFonts::default() {
+            return None;
+        }
+        self.frame.renderer.as_ref().map(Renderer::shared_glyphs)
+    }
+
+    /// 把窗口切到前台：关着的重新显示，最小化的还原。
+    ///
+    /// Wayland 上应用不能自行切到前台，有激活令牌（见 [`App::set_activation`]）时凭令牌请合成器
+    /// 切换；其他情况请系统切换。
+    pub(crate) fn raise(&mut self) {
+        self.show_window();
+        if let Some(window) = &self.window.handle {
+            window.set_minimized(false);
+            #[cfg(all(unix, not(target_os = "macos")))]
+            let activated = (self.opening.activation.take())
+                .is_some_and(|token| crate::wayland::activate(window, token));
+            #[cfg(not(all(unix, not(target_os = "macos"))))]
+            let activated = false;
+            if !activated {
+                window.focus_window();
+            }
+        }
+        self.request_redraw();
+    }
+
+    /// 当前窗口是否运行在 Wayland 后端上。
+    pub(crate) fn is_wayland_window(&self) -> bool {
+        #[cfg(all(unix, not(target_os = "macos")))]
+        {
+            self.window
+                .handle
+                .as_ref()
+                .is_some_and(|window| crate::wayland::is_wayland(window))
+        }
+        #[cfg(not(all(unix, not(target_os = "macos"))))]
+        {
+            false
+        }
+    }
+
+    /// 在 Wayland 上从当前窗口请求激活令牌，用于随后把另一个窗口切到前台。
+    #[cfg(all(unix, not(target_os = "macos")))]
+    pub(crate) fn request_wayland_activation_token(
+        &self,
+    ) -> Option<winit::event_loop::AsyncRequestSerial> {
+        use winit::platform::startup_notify::WindowExtStartupNotify;
+        let window = self
+            .window
+            .handle
+            .as_ref()
+            .filter(|window| crate::wayland::is_wayland(window))?;
+        window.request_activation_token().ok()
+    }
+
+    /// 释放系统窗口句柄与渲染表面，但保留 `App` 内部界面状态（用于 Wayland 下重建设置窗口并置顶）。
+    pub(crate) fn detach_window(&mut self) {
+        if self.opening.glyphs_from.is_none() {
+            self.opening.glyphs_from = self.shared_glyphs();
+        }
+        self.window.handle = None;
+        self.frame.renderer = None;
+        self.window.focused = false;
+        self.window.hidden = false;
+        self.window.occluded = false;
+        self.ime.last_area = None;
+        self.settings.scroll_base = None;
+    }
+
+    /// 记下新启动的 momark 交来的激活令牌 `token`（见 [`crate::instance::launch_token`]），在下一次
+    /// 建系统窗口或切到前台时使用一次。不使用 X11、Wayland 的平台上忽略。
+    pub(crate) fn set_activation(&mut self, token: Option<String>) {
+        #[cfg(all(unix, not(target_os = "macos")))]
+        {
+            self.opening.activation = token.map(winit::window::ActivationToken::from_raw);
+        }
+        #[cfg(not(all(unix, not(target_os = "macos"))))]
+        let _ = token;
+    }
+
+    /// The status bar is opt-in, regardless of the current page.
+    pub(crate) fn status_bar_shown(&self) -> bool {
+        #[cfg(test)]
+        if self.panels.sidebar.legacy_chrome {
+            return self.config.status_bar != Some(false);
+        }
+        self.config.status_bar == Some(true)
+    }
+
+    /// 配置是否允许显示左上角主菜单按钮（`ui.menuButton`，默认显示）。
+    pub(crate) fn app_menu_button_shown(&self) -> bool {
+        self.config.ui_menu_button != Some(false)
+    }
+
+    /// 返回从本窗口打开的新窗口的位置（外框左上角，物理像素）和本窗口的缩放比例：比本窗口往
+    /// 右下错开，形成层叠。
+    ///
+    /// 本窗口最小化时按最小化之前正常显示的位置（`WindowState::frame`）错开：最小化期间系统报告的位置
+    /// 不在屏幕上，Windows 上为 (-32000, -32000)。本窗口隐藏，或最小化且没有记下正常显示的位置时
+    /// 返回 `None`，新窗口改用上次关闭窗口时记下的位置。
+    pub(crate) fn cascade_from(&self) -> Option<((f64, f64), f64)> {
+        let window = self.window.handle.as_ref()?;
+        if self.window.hidden {
+            return None;
+        }
+        let (at, scale) = if window.is_minimized() == Some(true) {
+            let frame = self.window.frame?;
+            (frame.position?, frame.scale)
+        } else {
+            let at = window.outer_position().ok()?;
+            ((f64::from(at.x), f64::from(at.y)), window.scale_factor())
+        };
+        Some((super::placement::cascaded(at, scale), scale))
+    }
+
+    /// 返回窗口当前在屏幕物理像素坐标系下的外框矩形与标签栏矩形。
+    pub(crate) fn window_bounds(&self) -> Option<crate::momark::WindowBounds> {
+        let key = self.link.key?;
+        if self.window.hidden || self.settings.standalone {
+            return None;
+        }
+        let scale = self
+            .window
+            .handle
+            .as_ref()
+            .map(|w| w.scale_factor())
+            .or_else(|| {
+                self.frame
+                    .renderer
+                    .as_ref()
+                    .map(|r| f64::from(r.scale_factor()))
+            })
+            .unwrap_or(1.0);
+        let (ox, oy, ow, oh) = if let Some(window) = &self.window.handle {
+            if window.is_minimized() == Some(true) {
+                return None;
+            }
+            let pos = window.outer_position().ok()?;
+            let size = window.outer_size();
+            (
+                f64::from(pos.x),
+                f64::from(pos.y),
+                f64::from(size.width),
+                f64::from(size.height),
+            )
+        } else {
+            #[cfg(test)]
+            if let Some((ox, oy)) = self.window.test_origin {
+                (
+                    ox,
+                    oy,
+                    f64::from(self.layout.window.w) * scale,
+                    f64::from(self.layout.window.h) * scale,
+                )
+            } else {
+                return None;
+            }
+            #[cfg(not(test))]
+            return None;
+        };
+        let t = self.layout.tabs;
+        let tabs = (
+            ox + f64::from(t.x) * scale,
+            oy + f64::from(t.y) * scale,
+            f64::from(t.w) * scale,
+            f64::from(t.h) * scale,
+        );
+        Some(crate::momark::WindowBounds {
+            key,
+            outer: (ox, oy, ow, oh),
+            tabs,
+            scale,
+        })
+    }
+
+    /// 把窗口内逻辑坐标 `(x, y)` 换算成屏幕物理像素坐标。
+    pub(crate) fn screen_point(&self, (x, y): (f32, f32)) -> Option<(f64, f64)> {
+        let bounds = self.window_bounds()?;
+        Some((
+            bounds.outer.0 + f64::from(x) * bounds.scale,
+            bounds.outer.1 + f64::from(y) * bounds.scale,
+        ))
+    }
+
+    /// 窗口建不起来（系统窗口或渲染器）：还有别的窗口时只放弃这一个（标成关掉，应用层去掉它），
+    /// 否则结束。
+    pub(super) fn give_up_window(&mut self, event_loop: &ActiveEventLoop) {
+        if self.settings.standalone || self.link.shared.others() {
+            self.window.handle = None;
+            self.window.hidden = true;
+        } else {
+            event_loop.exit();
+        }
+    }
+
+    /// 窗口是否处于全屏；隐藏的窗口不算。
+    pub(crate) fn is_fullscreen(&self) -> bool {
+        let window = self.window.handle.as_ref().filter(|_| !self.window.hidden);
+        window.is_some_and(|window| window.fullscreen().is_some())
+    }
+
+    /// 让窗口进入全屏；macOS 上窗口独占一个桌面空间。
+    pub(crate) fn enter_fullscreen(&self) {
+        if let Some(window) = &self.window.handle {
+            window.set_fullscreen(Some(winit::window::Fullscreen::Borderless(None)));
+        }
+    }
+
+    /// 切换无边框全屏状态（非 macOS 桌面端菜单与全屏命令共用）。
+    pub(in crate::app) fn toggle_fullscreen(&mut self) {
+        let next = (!self.is_fullscreen()).then_some(winit::window::Fullscreen::Borderless(None));
+        if let Some(window) = &self.window.handle {
+            window.set_fullscreen(next);
+        }
+        self.sync_window_corners();
+        self.relayout();
+        self.request_redraw();
+    }
+
+    /// 重新显示隐藏的窗口，并让它成为前台窗口；窗口没有隐藏时不做任何事。
+    ///
+    /// 先在隐藏的窗口上画好一帧（开始页）再显示，不会先显示关闭前的画面。
+    pub(in crate::app) fn show_window(&mut self) {
+        if !self.window.hidden {
+            return;
+        }
+        self.window.hidden = false;
+        self.window.reopen_folder = None;
+        if self.editor.root().is_none()
+            && self.editor.documents.is_empty()
+            && self.config.effective_startup_behavior()
+                == momark_config::StartupBehavior::RestoreFilesAndFolders
+            && let Some(session) = self.state.folderless_session.clone()
+        {
+            let restored = crate::app::restore_tabs_with(
+                &mut self.editor,
+                Some(&session),
+                self.backup.root.as_deref(),
+                true,
+            );
+            self.adopt_restored(restored);
+            self.load_active_in_background();
+        }
+        // 关着时系统当它看不见；显示之前先画好一帧，不等 `Occluded(false)`。
+        self.set_occluded(false);
+        self.relayout();
+        self.request_redraw();
+        self.redraw();
+        if let Some(window) = &self.window.handle {
+            window.set_visible(true);
+            window.focus_window();
+        }
+    }
+
+    /// 把窗口左上角的三个控制按钮放进顶栏并垂直居中（见 `crate::macos::TrafficLights`），
+    /// 并按它们的实际位置调整右侧按钮的布局。
+    ///
+    /// 切换窗口外观、修改标题或改变窗口大小后 `AppKit` 会把它们恢复到默认位置，因此需要再次
+    /// 摆放。
+    pub(super) fn place_traffic_lights(&self) {
+        #[cfg(target_os = "macos")]
+        if let (Some(window), Some(lights)) = (&self.window.handle, &self.link.traffic_lights)
+            && let Some(end) = lights.place()
+            && crate::layout::set_traffic_lights_end(end as f32)
+        {
+            // 每次重绘都会重新计算布局。
+            window.request_redraw();
+        }
+    }
+}
+
+/// 返回窗口所在显示器相邻两帧的间隔。
+///
+/// 查询不到刷新率，或刷新率低于 30 Hz 时按 60 Hz 计算。
+pub(in crate::app) fn frame_interval(window: &Window) -> Duration {
+    let millihertz = window
+        .current_monitor()
+        .and_then(|m| m.refresh_rate_millihertz())
+        .filter(|&mhz| mhz >= 30_000)
+        .unwrap_or(60_000);
+    Duration::from_micros(1_000_000_000 / u64::from(millihertz))
+}
+
+/// 系统窗口及其状态：窗口句柄、是否有焦点、是否隐藏、是否由应用绘制窗口按钮、保存的位置。
+pub struct WindowState {
+    pub(in crate::app) handle: Option<Arc<Window>>,
+    pub(in crate::app) always_on_top: bool,
+    /// 是否由应用绘制标题栏和窗口按钮（见 `lifecycle::title_bar`）。
+    pub(crate) controls: bool,
+    /// 非 macOS 桌面端是否显示左上角主菜单按钮并响应单按 `Alt` 呼出。
+    pub(crate) app_menu: bool,
+    pub(crate) focused: bool,
+    /// 窗口是否已关闭（隐藏）而应用仍在运行。
+    ///
+    /// macOS 上关闭窗口不退出应用，点击程序坞中的图标时重新显示窗口。
+    pub(crate) hidden: bool,
+    /// 窗口正常显示（未最大化、全屏或最小化）时的大小和位置，关闭时记录。
+    ///
+    /// 最小化期间不更新；从最小化的窗口打开新窗口时按该位置错开（见 `App::cascade_from`）。
+    pub(crate) frame: Option<momark_config::WindowFrame>,
+    /// 下一次记录 `frame` 的时刻（见 `App::window_frame_tick`）；没有待记录的变化时为 `None`。
+    pub(in crate::app) frame_due: Option<Instant>,
+    /// 窗口四角的圆角半径（系统逻辑像素，顺序为左上、右上、右下、左下）。
+    pub(in crate::app) corner_radii: [f32; 4],
+    /// 窗口是否完全不可见（被遮挡、最小化或位于其他桌面）；不可见时不绘制，窗口画面标记为可清除。
+    pub(in crate::app) occluded: bool,
+    /// 测试中显式设置的窗口左上角物理屏幕坐标。
+    #[cfg(test)]
+    pub(crate) test_origin: Option<(f64, f64)>,
+    /// macOS 上关掉（隐藏）窗口时开着的目录：点击程序坞图标重新显示窗口时重新打开它，退出时
+    /// 记为下次启动打开的目录；窗口以其他方式显示或打开了别的目录后清除。
+    pub(in crate::app) reopen_folder: Option<PathBuf>,
+}
+
+impl Default for WindowState {
+    fn default() -> Self {
+        Self {
+            handle: None,
+            always_on_top: false,
+            controls: false,
+            app_menu: false,
+            focused: true,
+            hidden: false,
+            frame: None,
+            frame_due: None,
+            corner_radii: [0.0; 4],
+            occluded: false,
+            #[cfg(test)]
+            test_origin: None,
+            reopen_folder: None,
+        }
+    }
+}

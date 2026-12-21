@@ -1,0 +1,19 @@
+schema_version = 1
+id = "momark.browser"
+name = "浏览器面板"
+version = "1.0.0"
+author = "墨记"
+description = "右栏网页：多页、地址栏、前进后退、缩放与适应宽度，与文档并排查看。"
+tags = ["网页", "右栏"]
+
+[[contributes.panels]]
+id = "browser"
+title = "网页"
+location = "right"
+icon = "globe"
+runner = { kind = "builtin", program = "browser" }
+
+[permissions]
+webview = true
+storage = true
+

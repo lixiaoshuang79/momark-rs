@@ -1,0 +1,27 @@
+Year,Model,Maker,Category,Topology,Signature Spec,Notable Era / Usage
+1928,CMV3 ("Neumann Bottle"),Georg Neumann GmbH,Microphone,Tube Condenser (RE084K),Interchangeable M7 capsule,Early German radio & film soundstages
+1932,44-A / 44-BX,RCA,Microphone,Velocity Ribbon (Figure-8),2.5 um aluminum ribbon; 30–15k Hz,Golden-age broadcast vocals & big-band brass
+1937,2500-B (500A/B),Western Electric / Altec,Monitor,Coaxial Horn,Field-coil 15-inch + multicellular horn,Early motion picture scoring stages
+1947,U47,Neumann,Microphone,Tube Condenser (VF14 + M7),Switchable Omni / Cardioid; BV.08 transformer,Frank Sinatra; Beatles Abbey Road vocals
+1953,C12,AKG,Microphone,Tube Condenser (6072A + CK12),9 remote polar patterns,Orchestral overheads & lead vocals
+1958,EMT 140,Elektromesstechnik,Reverb,Steel Plate (2m x 1m),Mechanical damper 0.5–5.5 s decay,Iconic bright stereo vocal & snare tail
+1959,C37a,Sony,Microphone,Tube Condenser (6AU6),Mechanical acoustic shutter (Omni/Cardioid),Capitol Studios brass & percussion
+1960,U67,Neumann,Microphone,Tube Condenser (EF86 + K67),Integrated LF roll-off & -10 dB pad,Universal workhorse for strings & drums
+1961,LA-2A,Teletronix,Compressor,Optical (T4B Photocell),Program-dependent ~10 ms attack / 60 ms+ release,Smooth vocal & bass leveling
+1964,Moog Modular (900 Series),R.A. Moog Co.,Synthesizer,Analog Subtractive,24 dB/oct transistor ladder filter; 1V/Oct,Wendy Carlos; progressive rock
+1967,1176LN (Rev A-D),UREI,Compressor,Solid-State FET,20 us ultra-fast attack; All-Buttons-In mode,Aggressive drum room & rock vocal punch
+1969,KM84,Neumann,Microphone,Small-Diaphragm FET,48V phantom pioneer; flat off-axis,Acoustic guitar; piano; drum overheads
+1970,1073,Neve Electronics,Preamp / EQ,Discrete Class-A + Marinair Iron,80 Hz/300–12k inductor EQ; 80 dB gain,Classic British rock vocals & guitars
+1970,Minimoog Model D,Moog Music,Synthesizer,3-VCO Analog Mono,Zero-memory portable panel; self-oscillating ladder,Funk basslines & synth leads
+1971,U87 (i / Ai),Neumann,Microphone,Solid-State FET (K87/K67),130+ dB SPL capacity; 3 patterns,Voiceover & modern studio standard
+1973,SM7 / SM7B,Shure,Microphone,Moving-Coil Dynamic,-59 dBV sensitivity; dual shock mount,Thriller vocals; broadcast; heavy guitar
+1976,ATR-102,Ampex,Tape Machine,1/2-inch / 1/4-inch 2-Track,Transformerless servo transport; 15/30 ips,Mastering tape deck reference
+1978,Prophet-5 (Rev 1-3),Sequential Circuits,Synthesizer,5-Voice Analog Poly,First microprocessor patch memory,1980s synth-pop & film scores
+1978,A800 MkIII,Studer,Tape Machine,2-inch 24-Track Analog,Discrete cards; 15/30 ips; +/-50% varispeed,Classic multi-track rock & R&B albums
+1978,Lexicon 224,Lexicon,Reverb,Early Digital Algorithmic,12-bit converters; sliding fader remote,Lush 1980s hall & concert tails
+1978,NS-10M,Yamaha,Monitor,2-Way Sealed Paper Cone,Fast time-domain decay; forward midrange,Balance checker across 1980s–90s studios
+1980,TR-808,Roland,Drum Machine,Analog Transistor Synthesis,Bridged-T bass drum oscillator; 16-step,Electro; hip-hop; trap sub-bass foundation
+1982,CD (Red Book),Sony / Philips,Format,16-bit / 44.1 kHz PCM,98 dB SQNR; 74-minute optical disc,Mass digital consumer audio era
+1983,DX7,Yamaha,Synthesizer,6-Operator Digital FM,32 routing algorithms; velocity keyboard,Electric piano tines; slap bass; bells
+1986,Focusrite ISA 110,Focusrite,Preamp / EQ,Lundahl LL1538 Transformer,Designed for George Martin AIR Montserrat,Clean high-headroom orchestral capture
+1998,R-121,Royer Labs,Microphone,Modern Neodymium Ribbon,Offset ribbon handling 135 dB SPL,Close-miked electric guitar & brass

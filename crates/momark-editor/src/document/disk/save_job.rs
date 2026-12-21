@@ -1,0 +1,229 @@
+//! 在后台保存：大文件按片段整个写出需要数秒，在界面线程上写会阻塞事件循环。
+//!
+//! 发起时复制片段表（[`LargeText::try_clone`]，与原文件共用，不复制内容），后台按这份片段表写出
+//! 并替换原文件，界面线程上可以继续编辑。写完时期间没有再改就改为引用刚写好的文件，旧文件占的
+//! 磁盘空间随之释放；期间又改过则继续引用原文件，原文件已被改名替换，但打开着的文件句柄仍指向
+//! 原来的内容。
+
+use super::*;
+
+use momark_i18n::t;
+
+/// 一次要在后台做的保存，由 [`Document::begin_save`] 创建。
+pub struct SaveJob {
+    /// 发起时文档的路径。
+    path: PathBuf,
+    /// 写给哪个文件：路径是符号链接时取链接指向的文件。
+    target: PathBuf,
+    destination: SaveDestination,
+    /// 大文件的片段表副本。
+    text: Box<LargeText>,
+    /// 保存时使用的编码。
+    encoding: Encoding,
+    /// 发起时的撤销版本，即 [`momark_core::History::seal`] 的返回值。
+    version: u64,
+    /// 发起时的文档版本号（`revision`）。
+    revision: u64,
+}
+
+/// 后台保存的结果，交给 [`Document::finish_save`]。
+pub struct Saved {
+    path: PathBuf,
+    version: u64,
+    revision: u64,
+    result: io::Result<Written>,
+    /// 文件已被其他程序修改而没有写入时，文件当前的修改时间和大小。
+    changed: Option<(Option<Stamp>, u64)>,
+}
+
+/// 交给另一个进程写出的保存（以管理员身份写入），由 [`Document::begin_handed_save`] 创建：内容已
+/// 按文档的编码写进一个临时文件，那个进程把它写进 [`HandedSave::target`]。
+pub struct HandedSave {
+    path: PathBuf,
+    target: PathBuf,
+    version: u64,
+    revision: u64,
+}
+
+impl HandedSave {
+    /// 要写入的文件：路径是符号链接时为链接指向的文件。
+    pub fn target(&self) -> &Path {
+        &self.target
+    }
+
+    /// 那个进程写完，结果为 `result`：读取文件此刻的状态，得到交给 [`Document::finish_save`] 的
+    /// 结果。在后台线程上调用。
+    pub fn finish(self, result: io::Result<()>) -> Saved {
+        let result = result.and_then(|()| {
+            let metadata = momark_backend::fs::metadata(&self.target)?;
+            Ok(Written {
+                fresh: None,
+                mtime: metadata.modified,
+                len: metadata.len,
+            })
+        });
+        Saved {
+            path: self.path,
+            version: self.version,
+            revision: self.revision,
+            result,
+            changed: None,
+        }
+    }
+}
+
+/// 写好的文件。
+struct Written {
+    /// 重新打开的刚写好的文件；打不开时为 `None`，继续引用原来的原文件。
+    fresh: Option<LargeText>,
+    mtime: Option<Stamp>,
+    len: u64,
+}
+
+impl SaveJob {
+    /// 写出并改名替换原文件（在后台线程上调用）。大文件随后打开写好的文件并建好行索引，耗时
+    /// 和文件大小成正比。
+    pub fn run(self) -> Saved {
+        // 片段引用原文件的字节范围，不用原地写入（会先截断原文件）。
+        let result =
+            write_large(&self.target, &self.text, self.encoding, self.destination).map(|written| {
+                Written {
+                    fresh: matches!(self.encoding, Encoding::Utf8 | Encoding::Utf8Bom)
+                        .then(|| {
+                            momark_backend::fs::open(&self.target, 0)
+                                .and_then(|opened| LargeText::open(opened.into_handle()))
+                                .ok()
+                        })
+                        .flatten(),
+                    mtime: written.modified,
+                    len: written.len,
+                }
+            });
+        let changed = if result.is_err() {
+            SaveDestination::read(&self.target)
+                .ok()
+                .filter(|found| *found != self.destination)
+                .and_then(|found| found.0)
+                .map(|found| (found.modified, found.len))
+        } else {
+            None
+        };
+        Saved {
+            path: self.path,
+            version: self.version,
+            revision: self.revision,
+            result,
+            changed,
+        }
+    }
+}
+
+impl Document {
+    /// 发起后台保存；普通文档返回 `None`。
+    ///
+    /// 返回的 [`SaveJob`] 在后台线程上调用 `SaveJob::run`，写完交给 [`Document::finish_save`]；
+    /// 返回 `None` 时调用方走 [`Document::save`]。
+    ///
+    /// # Errors
+    ///
+    /// 与 [`Document::save`] 能发现的错误相同：没有路径、只读、原文件在打开后被其他程序修改。
+    /// 复制文件句柄失败时同样返回错误。写入时的错误在 [`Document::finish_save`] 里返回。
+    pub fn begin_save(&mut self) -> io::Result<Option<SaveJob>> {
+        let Some(path) = &self.path else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                t!("editor-file-no-path"),
+            ));
+        };
+        if let Some(reason) = self.unwritable_reason() {
+            return Err(io::Error::new(io::ErrorKind::PermissionDenied, reason));
+        }
+        let text = match &self.text {
+            Content::Rope(_) => return Ok(None),
+            Content::Large(large) if large.original_changed() => {
+                return Err(io::Error::other(t!("editor-original-changed")));
+            }
+            Content::Large(large) => Box::new(large.try_clone()?),
+        };
+        let target = momark_config::files::canonicalize(path).unwrap_or_else(|_| path.clone());
+        let destination = SaveDestination::read(&target)?;
+        if let Some(found) = destination.0
+            && (self.conflict || self.disk_differs(&found))
+        {
+            (self.disk_mtime, self.disk_len) = (found.modified, found.len);
+            self.conflict = true;
+            return Err(io::Error::other(t!("editor-original-changed")));
+        }
+        Ok(Some(SaveJob {
+            path: path.clone(),
+            target,
+            destination,
+            text,
+            encoding: self.encoding,
+            version: self.history.seal(),
+            revision: self.revision,
+        }))
+    }
+
+    /// 发起交给另一个进程的保存：把内容按当前的编码写到 `copy`，返回之后用的 [`HandedSave`]。
+    ///
+    /// # Errors
+    ///
+    /// 与 [`Document::save`] 相同：没有路径、只读、内容无法按当前的编码写出，或写 `copy` 失败。
+    /// 大文件不交给其他进程：片段引用原文件的字节范围，那个进程原地写入后就对不上了。
+    pub fn begin_handed_save(&mut self, copy: &Path) -> io::Result<HandedSave> {
+        if self.is_large() {
+            return Err(io::Error::other(t!("editor-large-handed-save")));
+        }
+        let Some(path) = self.path.clone() else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                t!("editor-file-no-path"),
+            ));
+        };
+        if let Some(reason) = self.unwritable_reason() {
+            return Err(io::Error::new(io::ErrorKind::PermissionDenied, reason));
+        }
+        self.write_copy(copy)?;
+        Ok(HandedSave {
+            target: momark_config::files::canonicalize(&path).unwrap_or_else(|_| path.clone()),
+            path,
+            version: self.history.seal(),
+            revision: self.revision,
+        })
+    }
+
+    /// 收下后台保存的结果：把发起时的版本记为已保存，记下磁盘文件的当前状态，清除冲突标记。
+    ///
+    /// # Errors
+    ///
+    /// 写入失败时返回 `std::io::Error`，文档不变。保存期间文档的路径改变（重命名、移动）时同样
+    /// 返回错误且文档不变：写入的是原来的路径，新路径上的文件没有保存。
+    pub fn finish_save(&mut self, saved: Saved) -> io::Result<()> {
+        // 文件已被其他程序修改：记下它当前的状态并标记冲突，由用户决定保留哪一边。
+        if let Some(found) = saved.changed
+            && self.path.as_deref() == Some(saved.path.as_path())
+        {
+            (self.disk_mtime, self.disk_len) = found;
+            self.conflict = true;
+        }
+        let written = saved.result?;
+        if self.path.as_deref() != Some(saved.path.as_path()) {
+            return Err(io::Error::other(t!("editor-moved-while-saving")));
+        }
+        if self.revision == saved.revision {
+            // 期间没改过：和 `save` 一样封口，之后的键入另起一个撤销单元。
+            self.history.mark_saved();
+            if let Some(fresh) = written.fresh {
+                self.text = Content::Large(Box::new(fresh));
+            }
+        } else {
+            self.history.mark_saved_version(saved.version);
+        }
+        self.disk_mtime = written.mtime;
+        self.disk_len = written.len;
+        self.conflict = false;
+        self.disk_deleted = false;
+        Ok(())
+    }
+}

@@ -1,0 +1,32 @@
+[package]
+name = "momark-plugin-sdk"
+description = "墨记 WebAssembly 插件开发 SDK（Rust）：封装 L1 JSON 协议、宿主能力调用与 wasm32 ABI 导出宏。"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[dependencies]
+momark-ext.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+# wasm32 ABI 导出符号与线性内存指针读写需要局部 FFI unsafe，仅收口在 ffi.rs 与 host.rs 并附完整 SAFETY 注释。
+[lints.rust]
+missing_docs = "warn"
+
+[lints.rustdoc]
+broken_intra_doc_links = "warn"
+private_intra_doc_links = "warn"
+
+[lints.clippy]
+dbg_macro = "warn"
+todo = "warn"
+missing_errors_doc = "warn"
+missing_panics_doc = "warn"
+missing_safety_doc = "warn"
+undocumented_unsafe_blocks = "warn"
+doc_markdown = "warn"

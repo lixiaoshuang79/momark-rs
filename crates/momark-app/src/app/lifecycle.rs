@@ -1,0 +1,108 @@
+//! 应用和窗口的生命周期。
+//!
+//! 启动、事件循环、窗口和绘制、外观、提示条、关闭和退出、热退出的备份、临时打开模式。
+
+use super::*;
+
+pub(super) mod alert;
+pub(crate) mod appearance;
+pub(super) mod backup;
+pub(super) mod closing;
+pub(crate) mod corners;
+pub(super) mod discarded;
+pub(super) mod events;
+#[cfg(target_os = "macos")]
+mod install;
+pub(super) mod notice;
+pub(super) mod one_off;
+pub(in crate::app) mod placement;
+pub(super) mod redraw;
+pub(super) mod relayout;
+pub(super) mod shell_command;
+pub(super) mod startup;
+pub(super) mod terminal_layout;
+pub(super) mod title_bar;
+pub(super) mod window;
+
+/// 帧的绘制与呈现：渲染器、下一帧的安排和测量。
+pub(crate) struct FrameState {
+    /// 渲染器；尚未创建时为 `None`。
+    pub(in crate::app) renderer: Option<Renderer>,
+    /// 动画下一帧的绘制时刻（没有显示链接时按计时器安排）。
+    pub(in crate::app) next_frame: Option<Instant>,
+    /// 显示器每刷新一次触发一次回调；有动画时据此绘制下一帧（macOS 14 起、Windows）。
+    #[cfg(target_os = "macos")]
+    pub(in crate::app) display_link: Option<crate::macos::DisplayLink>,
+    /// 显示器每刷新一次触发一次回调；有动画时据此绘制下一帧（macOS 14 起、Windows）。
+    #[cfg(windows)]
+    pub(in crate::app) display_link: Option<crate::windows::DisplayLink>,
+    /// 相邻两帧的间隔；动画开始时按窗口所在显示器的刷新率计算。
+    pub(in crate::app) frame_interval: Duration,
+    /// 测量钩子的状态。
+    pub(in crate::app) bench: Bench,
+    /// 帧日志（`MOMARK_FRAME_LOG`）。
+    frame_log: crate::frame_log::FrameLog,
+    /// 已呈现的帧数，供测量钩子使用。
+    presented: usize,
+    /// 是否需要重新绘制。
+    pub(in crate::app) dirty: bool,
+    /// 静态底层主区的像素快照缓存：模态对话框/提示框或高频局部浮层刷新时复用，跳过主区重绘。
+    pub(crate) backdrop: crate::ui::SurfaceCache<()>,
+}
+
+/// 各字体的行高、基线等尺寸和字符格的宽度（逻辑像素），随字体设置和缩放比例更新。
+pub(crate) struct TextMetrics {
+    /// 界面字体的行高、基线等尺寸（逻辑像素）。
+    pub ui: Metrics,
+    /// 等宽字体的行高、基线等尺寸（逻辑像素）。
+    pub mono: Metrics,
+    /// 等宽字体单个字符格的宽度（逻辑像素）。
+    pub cell: f32,
+    /// 终端字体的行高、基线等尺寸（逻辑像素）。
+    pub terminal: Metrics,
+    /// 终端里一个字符格的宽度（逻辑像素）。
+    pub terminal_cell: f32,
+}
+
+/// 创建窗口时使用一次的参数：位置、设置窗口的来源、是否全屏、共用的字形缓存和激活令牌。
+pub(crate) struct Opening {
+    /// 新建设置窗口时的来源窗口；在显示前按它的外框居中，已有设置窗口的位置不变。
+    pub(crate) settings_owner: Option<std::sync::Arc<winit::window::Window>>,
+    /// 新窗口的位置（外框左上角，物理像素）与来源窗口的缩放比例；新窗口相对来源窗口向右下错开。
+    ///
+    /// 创建窗口时按当前显示器校验后使用一次，见 `App::cascade_from`。
+    pub(crate) cascade: Option<((f64, f64), f64)>,
+    /// 窗口创建并显示后是否进入全屏（来源窗口处于全屏时），使用一次。
+    pub(crate) fullscreen: bool,
+    /// 新窗口与来源窗口共用的字体和字形缓存（创建渲染器时使用一次）。
+    pub(crate) glyphs_from: Option<momark_render::SharedGlyphs>,
+    /// 待使用的激活令牌（见 [`App::set_activation`]）。
+    #[cfg(all(unix, not(target_os = "macos")))]
+    activation: Option<winit::window::ActivationToken>,
+}
+
+/// 本窗口与应用层的联系：事件代理、窗口编号和各窗口共用的状态。
+pub(crate) struct AppLink {
+    /// 后台线程和系统回调通过该代理把事件送回事件循环（附带本窗口的编号，见 [`crate::momark`]）；
+    /// 测试中没有事件循环，为 `None`。
+    pub(in crate::app) proxy: Option<crate::momark::WindowProxy>,
+    /// 窗口的红绿灯（见 [`crate::macos::TrafficLights`]），窗口创建后才有，随窗口一同释放。
+    #[cfg(target_os = "macos")]
+    traffic_lights: Option<crate::macos::TrafficLights>,
+    /// 本窗口在进程内的编号；测试中单独创建的 `App` 为 `None`。
+    pub(crate) key: Option<crate::momark::WindowKey>,
+    /// 各窗口共用的状态：其他窗口打开的内容、剪切的文件，以及请求应用层执行的操作。
+    pub(crate) shared: std::rc::Rc<crate::momark::Shared>,
+}
+
+/// 防止耗时后台任务（同步、导入、导出、删除）在界面线程重复触发的在途状态标记。
+#[derive(Default)]
+pub(crate) struct BackgroundTasks {
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) syncing: bool,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) importing: bool,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) exporting: bool,
+    pub(crate) deleting: bool,
+}
