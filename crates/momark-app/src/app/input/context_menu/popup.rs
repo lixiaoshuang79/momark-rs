@@ -21,6 +21,25 @@ use super::*;
 /// 状态栏路径的目录菜单也使用该尺寸。
 pub(super) const TAB_LIST_ICON: f32 = 16.0;
 
+impl crate::app::right_panel::WebPage {
+    /// 缩放的前三个命令共用一行，顺序对应步进器的三个热区。
+    pub(super) fn menu_entries(&self) -> Vec<MenuEntry> {
+        use MenuCommand as C;
+        vec![
+            MenuEntry::Item(C::WebZoomOut, self.zoom > 0.251),
+            MenuEntry::Item(C::WebZoomReset, self.fit_width || (self.zoom - 1.0).abs() > 0.001),
+            MenuEntry::Item(C::WebZoomIn, self.zoom < 2.999),
+            MenuEntry::Item(C::WebFitWidth, true),
+            MenuEntry::Item(C::WebMobileMode, true),
+            MenuEntry::Separator,
+            MenuEntry::Item(C::WebOpenExternal, !self.url.is_empty()),
+            MenuEntry::Item(C::WebCopyLink, !self.url.is_empty()),
+            MenuEntry::Separator,
+            MenuEntry::Item(C::WebClosePage, true),
+        ]
+    }
+}
+
 /// 菜单项左边的图标。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum MenuIcon {
@@ -152,6 +171,9 @@ pub(crate) struct PopupLevel {
 pub(crate) struct PopupMenu {
     /// 打开着的各级菜单，第 0 级是弹出的菜单。
     pub levels: Vec<PopupLevel>,
+    /// 右栏网页菜单：前三个命令是一行，关闭动画也沿用同一布局。
+    pub web: bool,
+    pub copied_until: Option<web_time::Instant>,
     /// 弹出的位置：菜单的左上角；`right_aligned` 时是右上角。
     pub at: (f32, f32),
     /// 菜单向左展开（拆分按钮、标签列表的菜单）。
@@ -184,6 +206,8 @@ impl PopupMenu {
     /// `at` 是弹出位置，`flags` 是 `(at_checked, right_aligned)` 两个标志。
     pub(crate) fn new(rows: Vec<PopupRow>, at: (f32, f32), flags: (bool, bool)) -> PopupMenu {
         PopupMenu {
+            web: false,
+            copied_until: None,
             levels: vec![PopupLevel {
                 rows,
                 ..PopupLevel::default()
@@ -205,6 +229,7 @@ impl PopupMenu {
     /// 是否可以键入文字筛选：带顶部搜索框的桌面主菜单始终支持筛选，其它菜单只在没有子菜单或
     /// 目录项时筛选。
     fn filterable(&self) -> bool {
+        if self.web { return false; }
         if self.search_placeholder.is_some() {
             return true;
         }
@@ -422,6 +447,32 @@ impl PopupMenu {
         }
     }
 
+    fn web_key(&mut self, key: NamedKey) -> bool {
+        use NamedKey::*;
+        let l = &self.levels[0];
+        let enabled = |&i: &usize| l.rows[i].selectable();
+        let mut zoom = (0..3).filter(enabled);
+        let mut heads = zoom.clone().take(1).chain((3..l.rows.len()).filter(enabled));
+        let at = l.hover.map(|i| if i < 3 { 0 } else { i });
+        let target = match key {
+            Home => heads.next(),
+            End => heads.last(),
+            ArrowDown => heads.clone().find(|&i| at.is_none_or(|r| i >= 3 && i > r)).or_else(|| heads.next()),
+            ArrowUp => heads.clone().filter(|&i| at.is_none_or(|r| r >= 3 && i < r)).last().or_else(|| heads.last()),
+            ArrowLeft | ArrowRight => {
+                let Some(i) = l.hover.filter(|&i| i < 3) else { return true };
+                if key == ArrowLeft { zoom.rfind(|&z| z < i) }
+                else { zoom.into_iter().find(|&z| z > i) }
+            }
+            _ => return false,
+        };
+        if let Some(i) = target {
+            self.levels[0].hover = Some(i);
+            self.reveal(0, i);
+        }
+        true
+    }
+
     /// 滚动第 `level` 级菜单，使第 `row` 行完整露出来。
     fn reveal(&mut self, level: usize, row: usize) {
         let level = &mut self.levels[level];
@@ -593,6 +644,25 @@ impl App {
             .context_menu
             .as_ref()
             .and_then(|menu| MenuEntry::command_at(&menu.entries, tag));
+        // 1.x：连续调缩放和适应宽度时菜单留在原处；复制在当前行反馈再收起。
+        if self.popup().is_some_and(|p| p.web)
+            && let Some(cmd @ (MenuCommand::WebZoomOut | MenuCommand::WebZoomIn
+                | MenuCommand::WebZoomReset | MenuCommand::WebFitWidth | MenuCommand::WebCopyLink)) = command
+        {
+            self.run_web_menu(cmd);
+            if let Some(page) = self.right_panel.page() {
+                let entries = page.menu_entries();
+                let rows = self.popup_rows(&entries, Context::Other, &mut 0);
+                let delay = if self.animations_on() { 650 } else { 400 };
+                if let Some(menu) = &mut self.overlays.context_menu && let Some(popup) = &mut menu.popup {
+                    menu.entries = entries;
+                    popup.levels[0].rows = rows;
+                    popup.copied_until = (cmd == MenuCommand::WebCopyLink)
+                        .then(|| web_time::Instant::now() + std::time::Duration::from_millis(delay));
+                }
+            }
+            return;
+        }
         if let Some(menu) = &mut self.overlays.context_menu {
             menu.popup = None;
         }
@@ -777,6 +847,10 @@ impl App {
         let Some(popup) = self.popup_mut() else {
             return false;
         };
+        if popup.web && let Key::Named(key) = key {
+            if *key == NamedKey::Tab { self.dismiss_popup(); return true; }
+            if popup.web_key(*key) { self.request_overlay_redraw(); return true; }
+        }
         let typed = match key {
             Key::Character(text) if !shortcut && popup.filterable() => {
                 Some(format!("{}{text}", popup.query))

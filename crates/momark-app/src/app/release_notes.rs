@@ -74,6 +74,7 @@ impl App {
         );
         let notes = release_notes::load(momark_i18n::locale(), &scope, &missing);
         let reading = notes.map_or(Reading::Failed, |notes| Reading::Ready(notes.into()));
+        self.leave_docked_focus();
         let index = self.editor.show_reading(title, reading);
         self.release_notes.tab = Some(self.editor.documents[index].id);
         self.release_notes.scope = scope;
@@ -91,18 +92,6 @@ impl App {
     pub(in crate::app) fn is_release_notes_tab(&self, index: usize) -> bool {
         let id = self.editor.documents.get(index).map(|doc| doc.id);
         id.is_some() && id == self.release_notes.tab
-    }
-
-    /// 设置的「更新日志」：关闭设置，在阅读标签中打开全部版本。
-    pub(in crate::app) fn settings_open_release_notes(&mut self) {
-        self.close_settings();
-        if self.settings.standalone {
-            self.link
-                .shared
-                .request(crate::momark::Request::SettingsReleaseNotes);
-        } else {
-            self.open_release_notes(Scope::All);
-        }
     }
 
     /// 在浏览器中打开完整的更新日志。

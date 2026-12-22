@@ -2,6 +2,8 @@
 //! 同样的卡片，各行左边留出打勾的一列，右边是快捷键或子菜单的箭头。各级菜单的位置在这里算好，
 //! 记回菜单里，悬停和点击按它判断。
 
+pub(crate) mod web;
+
 use super::posed::{Pose, draw_posed};
 use super::*;
 use crate::app::{CHECK_COLUMN, ICON_COLUMN, MenuIcon, POPUP_PAD, PopupLevel, PopupMenu, PopupRow};
@@ -119,6 +121,11 @@ fn draw_ghost(app: &mut App, frame: &mut Frame<'_>) {
         return;
     }
     let pose = popup_leave(clock, popup.right_aligned);
+    if popup.web {
+        web::draw(app, frame, &popup, pose);
+        app.motion.popup_ghost = Some((popup, workspace, clock));
+        return;
+    }
     for (l, level) in popup.levels.iter().enumerate() {
         let search = (l == 0)
             .then_some((
@@ -152,7 +159,11 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
     app.motion.popup_ghost = None;
     let window = app.layout.window;
 
-    for l in 0..popup.levels.len() {
+    if popup.web {
+        web::layout(app, &mut popup);
+        web::draw(app, frame, &popup, popup_enter(popup.opened, true));
+    }
+    for l in 0..if popup.web { 0 } else { popup.levels.len() } {
         let search = (l == 0)
             .then_some((
                 popup.search_placeholder.as_deref().unwrap_or(""),

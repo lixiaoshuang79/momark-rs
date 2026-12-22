@@ -57,28 +57,34 @@ pub(super) fn draw_right_panel(app: &mut App, frame: &mut Frame<'_>) {
     if panel.w <= 0.0 || visible.w <= 0.0 {
         return;
     }
-    let clip = visible;
-    let p = app.palette;
-    // 外壳：只露出左上角圆角（右、下延出窗口被裁掉）。
+    let c = app.ui_tokens.colors;
+    let dark = app.palette.dark;
+    let surface = if dark { c.surface_1 } else { c.surface_2 };
+    // 1.x `.bpanel`：阴影只跟随正在揭开的左缘，负扩散量先从投影轮廓内缩。
     let shell = Rect::new(visible.x, panel.y, panel.w + RADIUS, panel.h + RADIUS);
-    // 窄窗浮层态：左缘加深投影，浮在正文上方（1.x `.overlay`：-10px 0 36px -8px）。
-    if app.right_panel.overlay {
-        let shade = if p.dark { 0.6 } else { 0.2 };
-        frame.shadow(
-            Rect::new(shell.x - 6.0, shell.y + 8.0, shell.w, shell.h),
-            RADIUS,
-            28.0,
-            0.0,
-            momark_render::Color::hex(0x000000).alpha(shade),
-            None,
-        );
-    }
-    frame.rect_clipped(shell, p.popup_bg, RADIUS, clip);
-    let outline = icons::rounded_outline(shell.x, shell.y, shell.w, shell.h, RADIUS);
-    let mut edge = p.border;
-    edge.a *= 0.8;
-    frame.stroke(&outline, 0.5, edge, clip);
+    let (dx, blur, inset, opacity) = match (app.right_panel.overlay, dark) {
+        (false, false) => (-1., 10., 4., 0.07),
+        (false, true) => (-1., 12., 4., 0.45),
+        (true, false) => (-10., 36., 8., 0.20),
+        (true, true) => (-10., 40., 8., 0.60),
+    };
+    let mut shadow = shell.inset(inset, inset);
+    shadow.x += dx;
+    let covered = frame.covered(shell, RADIUS);
+    frame.shadow(shadow, RADIUS - inset, blur, 0., Color::hex(0).alpha(opacity), Some(covered));
+    frame.rect_clipped(shell, surface, RADIUS, visible);
+    draw_panel_contents(app, frame, panel, visible, surface);
 
+    // 只画盒内左、上两条发丝线。网页的原生子视图也要让出左边这一物理像素。
+    let edge = if dark { Color::hex(0xffffff).alpha(0.13) } else { Color::hex(0x0b0b0b).alpha(0.20) };
+    let hair = (1. / frame.scale()).max(0.5);
+    let r = shell.inset(hair / 2., hair / 2.);
+    let outline = icons::rounded_outline(r.x, r.y, r.w, r.h, RADIUS - hair / 2.);
+    frame.stroke(&outline, hair, edge, visible);
+}
+
+fn draw_panel_contents(app: &mut App, frame: &mut Frame<'_>, panel: Rect, clip: Rect, surface: Color) {
+    let p = app.palette;
     // 1. 头部：分段控件（只有一档时退化为标题）；右端给开关留 44px。
     let head = Rect::new(panel.x, panel.y, panel.w, HEAD_H);
     let mut tabs: Vec<(PanelTab, &str)> = Vec::new();
@@ -158,7 +164,7 @@ pub(super) fn draw_right_panel(app: &mut App, frame: &mut Frame<'_>) {
         pane(app, frame, active_tab);
         return;
     }
-    let bg = p.popup_bg;
+    let bg = surface;
     frame.rect(body, bg);
     let mut layers: Vec<(momark_render::Snapshot, f32, f32)> = Vec::new();
     if let Some((from, dir, clock)) = switch {
@@ -459,7 +465,10 @@ fn draw_web(
             clip,
         );
     } else {
-        app.hits.right_panel_web = Some(content);
+        let hair = (1. / frame.scale()).max(0.5);
+        app.hits.right_panel_web = Some(Rect::new(
+            content.x + hair, content.y, (content.w - hair).max(0.), content.h,
+        ));
     }
 }
 
@@ -597,9 +606,58 @@ fn dashed_box(frame: &mut Frame<'_>, rect: Rect, radius: f32, color: Color, clip
     }
 }
 
-/// 文档档（同 1.x `docMode.vue` 的空态）：虚线框里「打开文件… / 新建文件」，下面最近打开的
-/// 文件（最多 8 个）；选中的文档在编辑区右侧分屏打开。已分屏时显示「合并分屏」。
+/// 文档档（同 1.x `docMode.vue`）：有停靠文档时是右栏里的单篇编辑器（无标签栏、不显示文档名，
+/// 文档名只在顶栏「文件A | 文件B」）；没有时是空态：虚线框里「打开文件… / 新建」，下面最近打开
+/// 的文件（最多 8 个）。
 fn draw_doc(
+    app: &mut App,
+    frame: &mut Frame<'_>,
+    panel: Rect,
+    top: f32,
+    clip: Rect,
+    p: &crate::theme::Palette,
+) {
+    let Some(docked) = app.editor.panes.docked() else {
+        draw_doc_empty(app, frame, panel, top, clip, p);
+        return;
+    };
+    let body = Rect::new(panel.x, top, panel.w, (panel.bottom() - top).max(0.0));
+    let visible = body.intersect(clip);
+    if visible.w <= 0.0 || visible.h <= 0.0 {
+        return;
+    }
+    let focused = app.editor.panes.focused == docked;
+    let saved_focus = app.focus;
+    let saved_drawing = app.panes.drawing_background;
+    let saved_hover = app.pointer.hover;
+    if !focused {
+        app.focus = Focus::Tree;
+        app.panes.drawing_background = true;
+    }
+    frame.within(visible, |frame| {
+        app.with_pane(docked, |app| {
+            if !focused {
+                let (mx, my) = app.mouse();
+                app.pointer.hover = if visible.contains(mx, my) {
+                    app.hover_at(mx, my)
+                } else {
+                    Hover::None
+                };
+            }
+            crate::view::draw_docked_pane(app, frame);
+        });
+    });
+    app.focus = saved_focus;
+    app.panes.drawing_background = saved_drawing;
+    app.pointer.hover = saved_hover;
+    // 头部与正文之间的分隔线（同 1.x `.rp-panes` 的 border-top）。
+    let mut c = p.border;
+    c.a *= 0.7;
+    frame.rect_clipped(Rect::new(panel.x, top, panel.w, 0.5), c, 0.0, clip);
+}
+
+/// 文档档空态（同 1.x `docMode.vue`）：虚线投放框、打开文件… / 新建、最近打开。
+fn draw_doc_empty(
     app: &mut App,
     frame: &mut Frame<'_>,
     panel: Rect,
@@ -654,35 +712,11 @@ fn draw_doc(
     };
 
     let mut y = inner.y;
-    if app.editor.panes.is_split() {
-        // 已分屏：说明与「合并分屏」。
-        let row = Rect::new(inner.x, y, inner.w, 28.0);
-        ui_text_small(
-            frame,
-            app,
-            row.x,
-            row,
-            "文档已在右侧分屏打开",
-            t.colors.muted,
-            clip,
-        );
-        y += 32.0;
-        button(
-            app,
-            frame,
-            Rect::new(inner.x, y, 96.0, 30.0),
-            "合并分屏",
-            false,
-            PanelHit::DocUnsplit,
-        );
-        y += 30.0 + 16.0;
-    }
-
     // 虚线投放框（同 1.x `.rp-dropbox`：内距 22×12、圆角 12、1.5px 虚线）。
-    let box_h = 22.0 * 2.0 + 20.0 + 10.0 + 30.0;
+    let box_h = 22.0 * 2.0 + 20.0 + 6.0 + 18.0 + 10.0 + 30.0;
     let dropbox = Rect::new(inner.x, y, inner.w, box_h);
     dashed_box(frame, dropbox, 12.0, t.colors.line_strong, clip);
-    let hint = "在右侧分屏打开一篇文档";
+    let hint = "把标签拖到这里";
     let hw = frame.measure(FontKind::Ui, app.fonts.ui_small, hint);
     let hint_row = Rect::new(dropbox.x, dropbox.y + 22.0, dropbox.w, 20.0);
     ui_text_small(
@@ -691,12 +725,24 @@ fn draw_doc(
         dropbox.x + (dropbox.w - hw) / 2.0,
         hint_row,
         hint,
+        t.colors.ink,
+        clip,
+    );
+    let sub = "左右分屏对照阅读、编辑";
+    let sw = frame.measure(FontKind::Ui, app.fonts.ui_small, sub);
+    let sub_row = Rect::new(dropbox.x, hint_row.bottom() + 4.0, dropbox.w, 18.0);
+    ui_text_small(
+        frame,
+        app,
+        dropbox.x + (dropbox.w - sw) / 2.0,
+        sub_row,
+        sub,
         t.colors.faint,
         clip,
     );
     let bw = ((dropbox.w - 12.0 * 2.0 - 8.0) / 2.0).clamp(60.0, 120.0);
     let bx = dropbox.x + (dropbox.w - bw * 2.0 - 8.0) / 2.0;
-    let by = hint_row.bottom() + 10.0;
+    let by = sub_row.bottom() + 10.0;
     button(
         app,
         frame,
@@ -709,7 +755,7 @@ fn draw_doc(
         app,
         frame,
         Rect::new(bx + bw + 8.0, by, bw, 30.0),
-        "新建文件",
+        "新建",
         false,
         PanelHit::DocNew,
     );

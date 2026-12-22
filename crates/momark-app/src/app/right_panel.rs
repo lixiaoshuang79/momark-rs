@@ -66,7 +66,8 @@ pub(crate) enum PanelHit {
     DocNew,
     /// 文档档：最近打开的第几个文件。
     DocRecent(usize),
-    /// 文档档：合并分屏。
+    /// 文档档：关闭右栏分屏 / 合并分屏（界面已不再单独绘制，保留命中兼容旧入口）。
+    #[allow(dead_code)]
     DocUnsplit,
     Back,
     Forward,
@@ -362,6 +363,8 @@ impl App {
         self.right_panel.motion = self
             .clock(duration)
             .map(|clock| PanelMotion { from, clock });
+        // 收起右栏时，停靠窗格里的编辑器不再可见：焦点退回编辑窗格。
+        self.release_docked_focus_for_layout();
         self.relayout();
         self.request_redraw();
     }
@@ -545,9 +548,7 @@ impl App {
                 self.pick(crate::app::workspace::files::Pick::Open);
             }
             PanelHit::DocNew => {
-                self.ensure_right_split();
-                self.new_file();
-                self.close_right_panel_for_split();
+                self.new_in_right_split();
             }
             PanelHit::DocRecent(i) => {
                 if let Some(path) = self.state.recent_files.get(i).cloned() {
@@ -586,7 +587,7 @@ impl App {
                     .right_panel
                     .iter()
                     .find(|(_, h)| *h == PanelHit::Menu)
-                    .map(|(r, _)| (r.x, r.bottom()));
+                    .map(|(r, _)| (r.right(), r.y + 34.0));
                 if let Some(at) = at {
                     self.open_context_menu(
                         crate::app::input::context_menu::MenuTarget::WebPage,
@@ -639,6 +640,14 @@ impl App {
                     self.flash(error.to_string());
                 }
             }
+        }
+        // 切离「文档」档：停靠窗格不再显示，键盘焦点退回编辑窗格。
+        if matches!(part, PanelHit::Segment(tab) if tab != PanelTab::Doc) {
+            self.leave_docked_focus();
+        }
+        // 右栏停靠文档的占位随档位出现 / 消失，重新排布窗格矩形。
+        if matches!(part, PanelHit::Segment(_)) && self.editor.panes.docked().is_some() {
+            self.relayout();
         }
         self.request_redraw();
     }
@@ -696,8 +705,13 @@ impl App {
             return;
         }
         self.right_panel.tab = tab;
+        if tab != PanelTab::Doc {
+            self.leave_docked_focus();
+        }
         if !self.right_panel.open {
             self.toggle_right_panel();
+        } else if self.editor.panes.docked().is_some() {
+            self.relayout();
         }
         self.request_redraw();
     }
@@ -717,8 +731,13 @@ impl App {
             return;
         }
         self.right_panel.tab = tab;
+        if tab != PanelTab::Doc {
+            self.leave_docked_focus();
+        }
         if !self.right_panel.open {
             self.toggle_right_panel();
+        } else if self.editor.panes.docked().is_some() {
+            self.relayout();
         }
         self.request_redraw();
     }
@@ -739,29 +758,36 @@ impl App {
             .unwrap_or_default();
         match command {
             C::WebZoomIn | C::WebZoomOut | C::WebZoomReset => {
+                // 菜单仍开着时缩放档位由菜单自身的百分比读数呈现，不再叠加提示条；菜单已关闭
+                // （如快捷键触发）时才提示，同 1.x 只在菜单外操作才出 toast。
+                let in_web_menu = self.popup().is_some_and(|p| p.web);
                 if let Some(page) = self.right_panel.page_mut() {
                     page.zoom = match command {
-                        C::WebZoomIn => (page.zoom + 0.1).min(3.0),
-                        C::WebZoomOut => (page.zoom - 0.1).max(0.25),
+                        C::WebZoomIn => (page.zoom * 1.1).min(3.0),
+                        C::WebZoomOut => (page.zoom / 1.1).max(0.25),
                         _ => 1.0,
                     };
-                    page.zoom = (page.zoom * 10.0).round() / 10.0;
                     // 手动缩放代表用户不想要自动换算的比例，关掉适应宽度（同 1.x）。
                     page.fit_width = false;
-                    let percent = (page.zoom * 100.0).round();
-                    self.flash(format!("网页缩放 {percent}%"));
+                    if !in_web_menu {
+                        let percent = (page.zoom * 100.0).round();
+                        self.flash(format!("网页缩放 {percent}%"));
+                    }
                 }
             }
             C::WebOpenExternal => self.click_right_panel(PanelHit::OpenExternal),
             C::WebFitWidth => {
+                let in_web_menu = self.popup().is_some_and(|p| p.web);
                 if let Some(page) = self.right_panel.page_mut() {
                     page.fit_width = !page.fit_width;
-                    let message = if page.fit_width {
-                        "已开启适应宽度"
-                    } else {
-                        "已关闭适应宽度"
-                    };
-                    self.flash(message);
+                    if !in_web_menu {
+                        let message = if page.fit_width {
+                            "已开启适应宽度"
+                        } else {
+                            "已关闭适应宽度"
+                        };
+                        self.flash(message);
+                    }
                 }
             }
             C::WebMobileMode => {
@@ -779,7 +805,9 @@ impl App {
             C::WebCopyLink => {
                 if !url.is_empty() {
                     self.set_clipboard(url, false);
-                    self.flash_done("已复制链接");
+                    if !self.popup().is_some_and(|p| p.web) {
+                        self.flash_done("已复制链接");
+                    }
                 }
             }
             C::WebClosePage => self.right_panel.close_page(active),
@@ -868,27 +896,246 @@ impl App {
 }
 
 impl App {
-    /// 编辑区还没分屏时向右拆出一个窗格；已分屏时把焦点放到最右的窗格。
-    pub(in crate::app) fn ensure_right_split(&mut self) {
-        if !self.editor.panes.is_split() {
-            self.split_editor(momark_editor::panes::Axis::Row);
+    /// 右栏文档分屏正在显示：有停靠文档，且右栏展开在「文档」档。
+    pub(crate) fn docked_panel_visible(&self) -> bool {
+        self.editor.panes.docked().is_some()
+            && self.right_panel.open
+            && self.right_panel.tab == PanelTab::Doc
+    }
+
+    /// 当前停靠文档的编号。
+    pub(crate) fn docked_doc_id(&self) -> Option<momark_editor::DocumentId> {
+        self.editor.docked_doc()
+    }
+
+    /// 前台是右栏停靠窗格时，换回原来的编辑窗格（右栏隐藏、停靠文档关闭、开始打开其他文档等）。
+    pub(in crate::app) fn leave_docked_focus(&mut self) {
+        let Some(docked) = self.editor.panes.docked() else {
+            return;
+        };
+        if self.editor.panes.focused != docked {
+            return;
         }
+        let Some(back) = self.editor.return_pane() else {
+            return;
+        };
+        self.focus_pane(back);
     }
 
-    /// 在编辑区右侧分屏打开 `path`（同 1.x「文档」档），随后收起右栏让出位置。
-    pub(in crate::app) fn open_in_right_split(&mut self, path: &std::path::Path) {
-        self.ensure_right_split();
-        self.open_path(path);
-        self.note_opened_file(path);
-        self.close_right_panel_for_split();
+    /// 右栏不再显示「文档」档时让出焦点，交给紧随其后的 `relayout` 重新排版。
+    pub(in crate::app) fn release_docked_focus_for_layout(&mut self) {
+        if self.right_panel.open && self.right_panel.tab == PanelTab::Doc {
+            return;
+        }
+        let Some(docked) = self.editor.panes.docked() else {
+            return;
+        };
+        if self.editor.panes.focused != docked {
+            return;
+        }
+        let Some(back) = self.editor.return_pane() else {
+            return;
+        };
+        self.switch_pane(back);
+        self.focus = crate::app::Focus::Editor;
     }
 
-    /// 文档已在分屏里打开：收起右栏，正文与分屏各占一半。
-    fn close_right_panel_for_split(&mut self) {
-        if self.right_panel.open {
+    /// 确保右栏展开并停在「文档」档（不收起）。
+    fn ensure_right_panel_doc(&mut self) {
+        if !self.right_panel.open {
+            self.right_panel.tab = PanelTab::Doc;
             self.toggle_right_panel();
+            return;
         }
+        if self.right_panel.tab != PanelTab::Doc {
+            let order = |t: PanelTab| match t {
+                PanelTab::Web => 0,
+                PanelTab::Doc => 1,
+                PanelTab::Annotations => 2,
+            };
+            let dir = if order(PanelTab::Doc) > order(self.right_panel.tab) {
+                1.0
+            } else {
+                -1.0
+            };
+            let from = self.right_panel.tab;
+            self.right_panel.tab = PanelTab::Doc;
+            self.right_panel.tab_switch = self.clock(TAB_SWITCH).map(|clock| (from, dir, clock));
+            self.request_redraw();
+        }
+    }
+
+    /// 在右栏「文档」档打开 `path`（同 1.x）：停靠在右栏里，单篇文档；左侧标签保持不变。
+    pub(in crate::app) fn open_in_right_split(&mut self, path: &std::path::Path) {
+        self.open_in_right_split_with(path, false);
+    }
+
+    /// 把标签栏里的标签拖进右栏：同 [`Self::open_in_right_split`]；拖出的是左侧当前标签时，
+    /// 左侧落到相邻标签（同 1.x `DRAG_TO_SPLIT`）。
+    pub(in crate::app) fn open_in_right_split_from_tab(&mut self, path: &std::path::Path) {
+        self.open_in_right_split_with(path, true);
+    }
+
+    fn open_in_right_split_with(&mut self, path: &std::path::Path, from_tab: bool) {
+        self.leave_docked_focus();
+        let prev = self.editor.active().map(|d| d.id);
+        let canonical = momark_editor::canonical_path(path);
+        let existing = self
+            .editor
+            .documents
+            .iter()
+            .find(|d| d.path.as_deref() == Some(canonical.as_path()))
+            .map(|d| d.id);
+        // 同一篇已经在右栏里：只保证右栏显示「文档」档并聚焦右栏编辑区。
+        if existing.is_some() && existing == self.editor.docked_doc() {
+            self.ensure_right_panel_doc();
+            if let Some(docked) = self.editor.panes.docked()
+                && self.editor.panes.focused != docked
+            {
+                self.switch_pane(docked);
+                self.focus = crate::app::Focus::Editor;
+                self.load_active_in_background();
+                self.relayout();
+                self.request_redraw();
+            }
+            return;
+        }
+        let doc_id = match existing {
+            Some(id) => id,
+            None => {
+                let index = self.editor.open_pending(path);
+                let id = self.editor.documents[index].id;
+                self.load_in_background(index);
+                self.load_document_attribution(id);
+                self.note_opened_file(path);
+                id
+            }
+        };
+        // 同 1.x keepCurrent：左侧保持原来的当前文档；左侧原本没有文档时新文档成为其当前标签。
+        if let Some(prev) = prev {
+            if let Some(index) = self
+                .editor
+                .index_of(prev)
+                .filter(|&i| i < self.editor.tab_count())
+            {
+                self.editor.active = Some(index);
+            }
+        } else if let Some(index) = self.editor.index_of(doc_id) {
+            let index = self.editor.bring(index);
+            self.editor.active = Some(index);
+        }
+        // 文档必须在编辑窗格的标签里（停靠文档同时保留一个编辑窗格标签，关闭分屏即回到标签栏）。
+        let in_main = self
+            .editor
+            .index_of(doc_id)
+            .is_some_and(|i| i < self.editor.tab_count());
+        if !in_main && let Some(index) = self.editor.index_of(doc_id) {
+            self.editor.bring(index);
+        }
+        // 拖进右栏的是左侧当前标签：左侧切到相邻标签（没有别的标签时左右同开同一篇）。
+        if from_tab
+            && Some(doc_id) == prev
+            && self.editor.tab_count() > 1
+            && let Some(at) = self
+                .editor
+                .index_of(doc_id)
+                .filter(|&i| i < self.editor.tab_count())
+        {
+            let next = if at + 1 < self.editor.tab_count() {
+                Some(at + 1)
+            } else {
+                at.checked_sub(1)
+            };
+            if let Some(index) = next {
+                self.editor.active = Some(index);
+            }
+        }
+        self.dock_doc(doc_id);
+    }
+
+    /// 在右栏「文档」档新建未命名文档（同 1.x 新建：只进右侧分屏，左侧保持原文档）。
+    pub(in crate::app) fn new_in_right_split(&mut self) {
+        self.leave_docked_focus();
+        let prev = self.editor.active().map(|d| d.id);
+        let index = self.editor.new_untitled_note();
+        let doc_id = self.editor.documents[index].id;
+        if let Some(prev) = prev
+            && let Some(index) = self
+                .editor
+                .index_of(prev)
+                .filter(|&i| i < self.editor.tab_count())
+        {
+            self.editor.active = Some(index);
+        }
+        self.dock_doc(doc_id);
+    }
+
+    /// 把文档停靠进右栏并聚焦右栏编辑区；旧停靠文档回到编辑窗格标签（不丢未保存内容）。
+    fn dock_doc(&mut self, doc_id: momark_editor::DocumentId) {
+        if let Some(old) = self.editor.docked_doc() {
+            let in_main = self
+                .editor
+                .index_of(old)
+                .is_some_and(|i| i < self.editor.tab_count());
+            if !in_main && let Some(index) = self.editor.index_of(old) {
+                self.editor.bring(index);
+            }
+            self.editor.undock();
+        }
+        let from = self.editor.panes.focused;
+        let pane = self.editor.dock(doc_id, from);
+        self.ensure_right_panel_doc();
+        if let Some(docked) = pane
+            && self.editor.panes.focused != docked
+        {
+            self.switch_pane(docked);
+        }
+        self.focus = crate::app::Focus::Editor;
+        self.load_active_in_background();
         self.relayout();
         self.request_redraw();
+    }
+
+    /// 关闭右栏分屏文档（同 1.x 顶栏右侧 × / 拖回）：文档回到编辑窗格标签并成为当前标签。
+    pub(in crate::app) fn close_right_doc(&mut self) {
+        let Some(docked) = self.editor.panes.docked() else {
+            return;
+        };
+        let doc = self.editor.docked_doc();
+        if self.editor.panes.focused == docked
+            && let Some(back) = self.editor.return_pane()
+        {
+            self.switch_pane(back);
+        }
+        self.editor.undock();
+        self.forget_closed_panes();
+        if let Some(doc) = doc
+            && let Some(index) = self.editor.index_of(doc)
+        {
+            self.activate_tab(index);
+        } else {
+            self.relayout();
+            self.request_redraw();
+        }
+    }
+
+    /// 与左侧交换（同 1.x 顶栏竖线 ⇄）：右侧文档到左侧当前，左侧当前文档进右侧分屏。
+    pub(in crate::app) fn swap_split_docs(&mut self) {
+        let Some(docked) = self.editor.panes.docked() else {
+            return;
+        };
+        let main = if self.editor.panes.focused == docked {
+            let Some(back) = self.editor.return_pane() else {
+                return;
+            };
+            back
+        } else {
+            self.editor.panes.focused
+        };
+        if self.editor.swap_docked(main) {
+            self.focus = crate::app::Focus::Editor;
+            self.relayout();
+            self.request_redraw();
+        }
     }
 }

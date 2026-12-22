@@ -118,6 +118,7 @@ impl ParkedPane {
 
 impl App {
     /// 按窗格树划分编辑区卡片，并把前台窗格的位置设为编辑区；没有拆分时什么也不改。
+    /// 右栏文档分屏的停靠窗格另占右栏正文区，不参与窗格树。
     pub(in crate::app) fn place_panes(&mut self) {
         self.panes.rects.clear();
         self.panes.dividers.clear();
@@ -130,14 +131,51 @@ impl App {
             l.editor.bottom() - l.top_bar.y,
         );
         self.panes.area = card;
-        if !self.editor.panes.is_split() {
+        let tree_split = self.editor.panes.is_tree_split();
+        let docked = if self.docked_panel_visible() {
+            self.editor.panes.docked()
+        } else {
+            None
+        };
+        if !tree_split && docked.is_none() {
             return;
         }
-        self.panes.card = Some(l.editor);
-        let mut index = 0;
-        let tree = self.editor.panes.tree.clone();
-        self.place_node(&tree, card, &mut index);
         let focused = self.editor.panes.focused;
+        if tree_split {
+            self.panes.card = Some(l.editor);
+            let mut index = 0;
+            let tree = self.editor.panes.tree.clone();
+            self.place_node(&tree, card, &mut index);
+        } else {
+            // 只有一个编辑窗格（右栏文档分屏占着右栏）：位置就是当前布局。
+            let main = self
+                .editor
+                .panes
+                .tree
+                .panes()
+                .first()
+                .copied()
+                .unwrap_or(focused);
+            let left = l.top_bar.x.min(l.editor.x);
+            let whole = Rect::new(
+                left,
+                l.top_bar.y,
+                (l.editor.right().max(l.top_bar.right()) - left).max(0.0),
+                (l.editor.bottom() - l.top_bar.y).max(0.0),
+            );
+            self.panes.rects.push(PaneRects {
+                id: main,
+                whole,
+                top_bar: l.top_bar,
+                tabs: l.tabs,
+                editor: l.editor,
+            });
+        }
+        if let Some(docked) = docked
+            && let Some(rects) = self.docked_pane_rects(docked)
+        {
+            self.panes.rects.push(rects);
+        }
         if let Some(rects) = self.panes.rects.iter().find(|r| r.id == focused).copied() {
             self.use_pane_rects(rects);
         }
@@ -150,6 +188,29 @@ impl App {
                 self.load_in_background(index);
             }
         }
+    }
+
+    /// 右栏文档分屏的停靠窗格占右栏头部以下的正文区（没有标签栏）。
+    fn docked_pane_rects(&self, id: PaneId) -> Option<PaneRects> {
+        let l = &self.layout;
+        let panel = l.right_panel;
+        if panel.w <= 0.0 {
+            return None;
+        }
+        let top = panel.y + crate::app::right_panel::HEAD_H;
+        let body = Rect::new(
+            panel.x,
+            top,
+            panel.w,
+            (panel.bottom() - top).max(0.0),
+        );
+        Some(PaneRects {
+            id,
+            whole: body,
+            top_bar: Rect::default(),
+            tabs: Rect::default(),
+            editor: body,
+        })
     }
 
     fn place_node(&mut self, node: &Node, area: Rect, index: &mut usize) {
@@ -296,7 +357,10 @@ impl App {
 
     /// 丢掉已经合并掉的窗格收着的标签栏、滚动条和预览。
     pub(in crate::app) fn forget_closed_panes(&mut self) {
-        let alive = self.editor.panes.tree.panes();
+        let mut alive = self.editor.panes.tree.panes();
+        if let Some(docked) = self.editor.panes.docked() {
+            alive.push(docked);
+        }
         self.panes.parked.retain(|p| alive.contains(&p.id));
     }
 
@@ -304,6 +368,7 @@ impl App {
     pub(in crate::app) fn focus_pane(&mut self, pane: PaneId) {
         if self.switch_pane(pane) {
             self.focus = Focus::Editor;
+            self.load_active_in_background();
             self.relayout();
             self.request_redraw();
         }
@@ -350,7 +415,16 @@ impl App {
             fx.preview_mode.take(),
         );
         let under = self.background_pane_at(x, y);
+        let docked_focused = self.editor.panes.docked() == Some(self.editor.panes.focused);
+        let main_pane = self.editor.panes.tree.panes().first().copied();
         for pane in self.background_panes() {
+            // 右栏文档分屏的停靠窗格由右栏自己画（见 `view::right_panel::draw_doc`）。
+            if self.editor.panes.docked() == Some(pane) {
+                elsewhere |= under == Some(pane);
+                continue;
+            }
+            // 右栏停靠窗格在前台时，左侧主窗格的标签栏保持常态（不按后台窗格画淡）。
+            let keep_full = docked_focused && Some(pane) == main_pane;
             self.focus = Focus::Tree;
             let inside = !dragging && under == Some(pane);
             self.with_pane(pane, |app| {
@@ -361,7 +435,7 @@ impl App {
                     Hover::None
                 };
                 app.advance_previews();
-                app.panes.drawing_background = true;
+                app.panes.drawing_background = !keep_full;
                 draw(app, false);
                 app.panes.drawing_background = false;
             });
@@ -448,15 +522,46 @@ impl App {
             return None;
         }
         let focused = self.editor.panes.focused;
+        // 停靠窗格浮在编辑窗格上（窄窗浮层）：鼠标在停靠窗格上时归它。
+        if let Some(docked) = self
+            .editor
+            .panes
+            .docked()
+            .filter(|docked| *docked != focused)
+            && self
+                .panes
+                .rects
+                .iter()
+                .any(|r| r.id == docked && r.whole.contains(x, y))
+        {
+            return Some(docked);
+        }
+        if self.editor.panes.docked() == Some(focused)
+            && self
+                .panes
+                .rects
+                .iter()
+                .any(|r| r.id == focused && r.whole.contains(x, y))
+        {
+            return None;
+        }
+        // 停靠文档显示时，右栏头部属于右栏部件（切换档位等），不算下面的编辑窗格。
+        if self.docked_panel_visible() && self.layout.right_panel_visible.contains(x, y) {
+            return None;
+        }
         (self.panes.rects.iter())
             .find(|r| r.id != focused && r.whole.contains(x, y))
             .map(|r| r.id)
     }
 
-    /// 各窗格的位置；没有拆分时是占满编辑区的唯一一个。
+    /// 各窗格的位置；没有拆分时是占满编辑区的唯一一个。右栏停靠窗格不是放置目标。
     fn pane_areas(&self) -> Vec<PaneRects> {
+        let docked = self.editor.panes.docked();
         if !self.panes.rects.is_empty() {
-            return self.panes.rects.clone();
+            return (self.panes.rects.iter())
+                .filter(|r| Some(r.id) != docked)
+                .cloned()
+                .collect();
         }
         vec![self.pane_rects(self.editor.panes.focused, self.panes.area)]
     }
@@ -736,6 +841,7 @@ impl App {
 
     /// 向右（`Axis::Row`）或向下拆分前台窗格，新窗格打开当前标签。
     pub(in crate::app) fn split_editor(&mut self, axis: Axis) {
+        self.leave_docked_focus();
         let old = self.editor.panes.focused;
         self.settle_editor_glide();
         if self.editor.split(axis).is_none() {
@@ -750,6 +856,7 @@ impl App {
 
     /// 把当前标签移到新拆出的窗格，原窗格里不再有它；窗格里只有这一个标签时不动。
     pub(in crate::app) fn move_to_split(&mut self, axis: Axis) {
+        self.leave_docked_focus();
         let old = self.editor.panes.focused;
         let Some(doc) = self.editor.active().map(|d| d.id) else {
             return;
@@ -762,9 +869,15 @@ impl App {
         self.relayout();
     }
 
-    /// 合并全部窗格，标签都回到前台窗格。
+    /// 合并全部窗格，标签都回到前台窗格；右栏文档分屏同时收起。
     pub(in crate::app) fn unsplit_editor(&mut self) {
-        if !self.editor.panes.is_split() {
+        if self.editor.panes.docked().is_some() {
+            self.close_right_doc();
+        }
+        if !self.editor.panes.is_tree_split() {
+            return;
+        }
+        if self.editor.panes.docked() == Some(self.editor.panes.focused) {
             return;
         }
         self.settle_editor_glide();
@@ -810,7 +923,7 @@ impl App {
         &self,
         slots: &[(momark_editor::DocumentId, usize)],
     ) -> Option<momark_config::SessionPanes> {
-        if !self.editor.panes.is_split() {
+        if !self.editor.panes.is_tree_split() {
             return None;
         }
         let order = self.editor.panes.tree.panes();

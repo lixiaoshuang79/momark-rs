@@ -15,8 +15,8 @@ use crate::icons;
 use crate::theme::Palette;
 
 use super::decorations::{
-    draw_decoration_gaps, draw_dimmed_directional, draw_dimmed_text_slices, draw_mark_overlay,
-    draw_plain,
+    draw_annotation, draw_badge, draw_decoration_gaps, draw_dimmed_directional,
+    draw_dimmed_text_slices, draw_mark_overlay, draw_plain, starts_mark,
 };
 use super::selection;
 use crate::app::preview::markdown::laid::*;
@@ -36,6 +36,9 @@ pub(super) type WantedImage = (PathBuf, (u32, u32));
 
 pub(super) struct BlockDrawCtx<'a> {
     pub(super) palette: &'a Palette,
+    pub(super) annotations: crate::app::annotations::AnnotationPaint<'a>,
+    pub(super) colors: &'a crate::theme::UiColors,
+    pub(super) badge_baseline: f32,
     pub(super) laid: &'a Laid,
     pub(super) md: &'a MarkdownPreview,
     pub(super) motion: Option<&'a BlockMotion>,
@@ -188,6 +191,16 @@ pub(super) fn draw_blocks(
         });
         frame.with_fade(p.editor_bg, opacity, |frame| {
             let items = block.items();
+            let fx = &ctx.annotations;
+            if let Some(alpha) = fx.block_outline
+                && let Some(range) = laid.block_range(i)
+                && fx.flash.iter().any(|r| range.contains(&r.start))
+            {
+                let r = Rect::new(left, top, ctx.key_width, block.height);
+                frame.rect_clipped(r, ctx.colors.warn.alpha(fx.flash_alpha), 4., area);
+                let outline = icons::rounded_outline(r.x - 3., r.y - 3., r.w + 6., r.h + 6., 6.);
+                frame.stroke(&outline, 2., ctx.colors.warn.alpha(alpha), area);
+            }
             let row_selection = ctx.live_selection.filter(|_| {
                 inner.is_none()
                     && motion.is_none_or(|m| !m.moving())
@@ -273,7 +286,8 @@ pub(super) fn draw_blocks(
                         draw_text_item(
                             frame,
                             ctx,
-                            i,
+                            &mut hits.annotation_marks,
+                            (i, k),
                             (
                                 *x,
                                 *baseline,
@@ -501,7 +515,8 @@ pub(super) fn draw_blocks(
 fn draw_text_item(
     frame: &mut Frame<'_>,
     ctx: &BlockDrawCtx<'_>,
-    block_idx: usize,
+    annotation_marks: &mut Vec<Rect>,
+    (block_idx, item_idx): (usize, usize),
     item: (f32, f32, &str, FontKind, Faux, f32, Color, Option<&Span>),
     (left, top): (f32, f32),
     area: Rect,
@@ -513,6 +528,7 @@ fn draw_text_item(
     let laid = ctx.laid;
     let md = ctx.md;
     let mut span_overlays: Vec<(Rect, momark_richtext::MarkStyle)> = Vec::new();
+    let mut badges = Vec::new();
     let mut dimmed_ranges: Vec<(usize, usize, f32)> = Vec::new();
 
     if let Some(span) = span {
@@ -528,7 +544,7 @@ fn draw_text_item(
             let (y0, h) = line_box(top + baseline, size);
             Some(Rect::new(left + x + x0, y0, x1 - x0, h))
         };
-        let mut mark = |a: usize, b: usize, color: Color| {
+        let mark = |frame: &mut Frame<'_>, a: usize, b: usize, color: Color| {
             if a == b {
                 let (x0, _) = span.visual_range(a - from, a - from);
                 let (y0, h) = line_box(top + baseline, size);
@@ -545,11 +561,11 @@ fn draw_text_item(
                 } else {
                     p.search_match
                 };
-                mark(a, b, color);
+                mark(frame, a, b, color);
             }
         }
         if let Some((a, b)) = ctx.selection {
-            mark(a, b, p.selection);
+            mark(frame, a, b, p.selection);
         }
         let start = laid.block_range(block_idx).map_or(0, |r| r.start);
         let local = |s: usize| span.chars_before(text, s.saturating_sub(start));
@@ -569,7 +585,32 @@ fn draw_text_item(
                     let (a, b) = (from + l0, from + l1);
                     match style {
                         momark_richtext::MarkStyle::Background(bg) => {
-                            mark(a, b, bg);
+                            mark(frame, a, b, bg);
+                        }
+                        momark_richtext::MarkStyle::Annotation {
+                            index,
+                            first,
+                            copied,
+                        } => {
+                            let Some(r) = span_rect(a, b).filter(|r| r.w > 0.) else {
+                                continue;
+                            };
+                            let hit = r.intersect(area);
+                            annotation_marks.push(hit);
+                            let hover = hit.contains(ctx.mouse.0, ctx.mouse.1);
+                            draw_annotation(frame, ctx, r, area, index, copied, hover);
+                            if first
+                                && starts_mark(
+                                    laid,
+                                    block_idx,
+                                    item_idx,
+                                    start,
+                                    s0,
+                                    dec.range.start.0,
+                                )
+                            {
+                                badges.push((r, index, copied));
+                            }
                         }
                         momark_richtext::MarkStyle::Dimmed(factor) => {
                             if l0 < l1 {
@@ -585,11 +626,24 @@ fn draw_text_item(
                 }
             }
         }
+        if ctx.annotations.block_outline.is_none() && span.source.is_some() {
+            for range in ctx.annotations.flash {
+                let (a, b) = (local(range.start), local(range.end));
+                if a < b {
+                    mark(
+                        frame,
+                        from + a,
+                        from + b,
+                        ctx.colors.warn.alpha(ctx.annotations.flash_alpha),
+                    );
+                }
+            }
+        }
         if let Some((a, b)) = ctx.live_selection
             && !has_row_selection
             && span.source.is_some()
         {
-            mark(from + local(a), from + local(b), ctx.selection_color);
+            mark(frame, from + local(a), from + local(b), ctx.selection_color);
         }
     }
 
@@ -660,6 +714,9 @@ fn draw_text_item(
     }
     for (r, style) in span_overlays {
         draw_mark_overlay(frame, r, style, area);
+    }
+    for (r, index, copied) in badges {
+        draw_badge(frame, ctx, r, area, index, copied);
     }
 }
 

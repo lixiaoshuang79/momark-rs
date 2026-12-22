@@ -99,7 +99,7 @@ impl App {
         };
         self.end_scroll_frame(scrolled);
         // 墨记：原生网页视图跟随本帧的嵌入块位置。
-        self.sync_native_embeds();
+        self.sync_native_embeds(&mut renderer);
         let elapsed = started.elapsed();
         self.frame.renderer = Some(renderer);
         let Some(present) = present else {

@@ -3,6 +3,14 @@
 use super::*;
 
 impl App {
+    /// 系统窗口是否已创建（尚未关闭/销毁）。
+    ///
+    /// 供 `view` 层判断原生子视图（如 macOS 上承载网页的 `WKWebView` 及其菜单前景层）是否有
+    /// 宿主可挂载，不暴露窗口句柄本身。
+    pub(crate) fn has_window_handle(&self) -> bool {
+        self.window.handle.is_some()
+    }
+
     /// 是否为光标所在位置最上层的窗口。
     ///
     /// 只在 macOS 上查询，见 [`under_cursor`](crate::macos::under_cursor)；其他系统只把鼠标移动

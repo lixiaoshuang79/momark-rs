@@ -359,6 +359,9 @@ impl App {
     ///
     /// 每帧绘制之前调用，使动画的最后一帧按终点状态绘制。
     pub(super) fn settle_animations(&mut self) {
+        if self.popup().and_then(|p| p.copied_until).is_some_and(|end| Instant::now() >= end) {
+            self.dismiss_popup();
+        }
         self.motion.tweens.prune();
         self.motion.tweens.off = !self.animations_on();
         fn settle<T>(slot: &mut Option<T>, clock: impl Fn(&T) -> Clock) {
@@ -525,6 +528,7 @@ impl App {
                 .popup_ghost
                 .as_ref()
                 .is_some_and(|(_, _, c)| !c.done())
+            || self.popup().is_some_and(|p| p.copied_until.is_some())
             || self.notice.leaving.is_some()
             || self.annotations.ui.animating()
             || self.annotation_card_animating()

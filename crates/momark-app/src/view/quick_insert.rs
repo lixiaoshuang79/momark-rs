@@ -10,15 +10,13 @@ use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
 use super::*;
-use crate::app::preview::markdown::slash::{MOMARK_GROUPS, Slash};
-use crate::app::preview::markdown::suggest::Hit;
+use crate::app::preview::markdown::slash::MOMARK_GROUPS;
+use crate::app::preview::markdown::suggest::{
+    QUICK_ITEM_H, QUICK_MAX_H, QUICK_TITLE_H, QuickRow, quick_insert_layout,
+};
 use crate::app::preview::markdown::table_picker::{COLUMNS, PickerPart, ROWS};
 
 const WIDTH: f32 = 230.0;
-const MAX_H: f32 = 260.0;
-const ITEM_H: f32 = 34.0;
-const TITLE_H: f32 = 13.0 * 1.2 + 20.0;
-const BOTTOM_PAD: f32 = 20.0;
 
 /// 图标按颜色着色后的像素（`(图标地址, 颜色)` → 40 × 40 RGBA）。
 type IconCache = HashMap<(usize, u32), (u32, u32, Vec<u8>)>;
@@ -93,44 +91,16 @@ fn spaced_width(frame: &mut Frame<'_>, size: f32, text: &str, spacing: f32) -> f
 
 /// 墨记主题下的 `/` 快速插入列表。返回是否画了（列表是写作命令时）。
 pub(super) fn draw_quick_insert(app: &mut App, frame: &mut Frame<'_>) -> bool {
-    if !app.ui_tokens.is_momark {
+    let Some(commands) = app.quick_insert_commands() else {
         return false;
-    }
-    let suggest = &app.preview.markdown.suggest;
-    if suggest.at.is_none() {
-        return false;
-    }
-    let commands: Vec<Slash> = suggest
-        .hits
-        .iter()
-        .filter_map(|h| match h {
-            Hit::Command(c) => Some(*c),
-            _ => None,
-        })
-        .collect();
-    if commands.is_empty() || commands.len() != suggest.hits.len() {
-        return false;
-    }
-    let Some(caret) = suggest.anchor.or(app.ime.cursor) else {
+    };
+    let Some(caret) = app.preview.markdown.suggest.anchor.or(app.ime.cursor) else {
         return false;
     };
     let c = app.ui_tokens.colors;
     // 排版：分组标题与条目的位置（相对内容顶部）。
-    let mut entries: Vec<(f32, Option<usize>, Option<u8>)> = Vec::new();
-    let mut y = 0.0;
-    let mut group = None;
-    for (i, cmd) in commands.iter().enumerate() {
-        let g = cmd.momark_group();
-        if group != Some(g) {
-            entries.push((y, None, Some(g)));
-            y += TITLE_H;
-            group = Some(g);
-        }
-        entries.push((y, Some(i), None));
-        y += ITEM_H;
-    }
-    let content = y + BOTTOM_PAD;
-    let h = content.min(MAX_H);
+    let (entries, content) = quick_insert_layout(&commands);
+    let h = content.min(QUICK_MAX_H);
     let placed = crate::ui::place_below_or_above(
         caret,
         app.layout.editor,
@@ -144,62 +114,60 @@ pub(super) fn draw_quick_insert(app: &mut App, frame: &mut Frame<'_>) -> bool {
         },
     );
     let card = Rect::new(placed.x.round(), placed.y.round(), WIDTH, placed.h.round());
-    // 滚动：选中项始终完整可见（1.x `activeEleScrollIntoView`）。
+    // 滚轮滚动由 `scroll_suggest` 直接改写位置；键盘换选中项时由 `quick_insert_follow_selected`
+    // 滚到可见处。这里只按卡片高度夹取范围。
+    let scroll = app
+        .preview
+        .markdown
+        .suggest
+        .momark_scroll
+        .clamp(0.0, (content - card.h).max(0.0));
+    app.preview.markdown.suggest.momark_scroll = scroll;
     let selected = app
         .preview
         .markdown
         .suggest
         .selected
         .min(commands.len() - 1);
-    let sel_y = entries
-        .iter()
-        .find(|(_, i, _)| *i == Some(selected))
-        .map_or(0.0, |(y, _, _)| *y);
-    let mut scroll = app.preview.markdown.suggest.momark_scroll;
-    let view_h = card.h;
-    // 选中的是组里第一项时连同组标题一起露出。
-    let title_above = entries
-        .iter()
-        .position(|(_, i, _)| *i == Some(selected))
-        .and_then(|k| k.checked_sub(1))
-        .and_then(|k| entries.get(k))
-        .filter(|(_, i, _)| i.is_none())
-        .map(|(y, _, _)| *y);
-    let top_need = title_above.unwrap_or(sel_y);
-    if top_need < scroll {
-        scroll = top_need;
-    }
-    if sel_y + ITEM_H > scroll + view_h - TITLE_H.min(view_h / 4.0) {
-        scroll = sel_y + ITEM_H - view_h + BOTTOM_PAD;
-    }
-    scroll = scroll.clamp(0.0, (content - view_h).max(0.0));
-    app.preview.markdown.suggest.momark_scroll = scroll;
 
     float_card(app, frame, card);
     let clip = card;
-    let hovered = match app.pointer.hover {
-        Hover::Suggest(i) => Some(i),
-        _ => None,
-    };
+    let mouse = app.mouse();
+    let body = Rect::new(
+        card.x,
+        card.y + QUICK_TITLE_H,
+        card.w,
+        (card.h - QUICK_TITLE_H).max(0.),
+    );
     let mut hits = Vec::new();
     let mut sticky: Option<u8> = None;
-    for (ey, item, title) in &entries {
+    for (ey, entry) in entries {
         let top = card.y + ey - scroll;
-        if let Some(g) = title {
-            if top < card.y {
-                sticky = Some(*g);
+        let i = match entry {
+            QuickRow::Title(g) => {
+                if top <= card.y {
+                    sticky = Some(g);
+                } else {
+                    draw_title(
+                        app,
+                        frame,
+                        Rect::new(card.x, top, card.w, QUICK_TITLE_H),
+                        g,
+                        clip,
+                    );
+                }
+                continue;
             }
-            let row = Rect::new(card.x, top, card.w, TITLE_H);
-            draw_title(app, frame, row, *g, clip);
+            QuickRow::Item(i) => i,
+        };
+        let row = Rect::new(card.x, top, card.w, QUICK_ITEM_H);
+        // 吸顶标题覆盖的行不参与点击，剩半行时只命中实际可见部分。
+        let hit = row.intersect(body);
+        if hit.h <= 0.0 {
             continue;
         }
-        let Some(i) = item else { continue };
-        let row = Rect::new(card.x, top, card.w, ITEM_H);
-        if row.bottom() < card.y || row.y > card.bottom() {
-            continue;
-        }
-        let cmd = commands[*i];
-        let active = *i == selected || hovered == Some(*i);
+        let cmd = commands[i];
+        let active = i == selected || hit.contains(mouse.0, mouse.1);
         if active {
             frame.rect_clipped(row, c.hover, 0.0, clip);
         }
@@ -234,14 +202,13 @@ pub(super) fn draw_quick_insert(app: &mut App, frame: &mut Frame<'_>) -> bool {
                 clip,
             );
         }
-        hits.push((row.intersect(card), *i));
+        hits.push((hit, i));
     }
     // 1.x 的分组标题 `position: sticky`：滚过时停在顶部。
     if let Some(g) = sticky {
-        let row = Rect::new(card.x, card.y, card.w, TITLE_H);
+        let row = Rect::new(card.x, card.y, card.w, QUICK_TITLE_H);
         frame.rect_clipped(row, c.surface_2, 0.0, clip);
         draw_title(app, frame, row, g, clip);
-        hits.retain(|(r, _)| r.y >= row.bottom() - 1.0 || r.bottom() > row.bottom() + ITEM_H / 2.0);
     }
     app.hits.suggest = hits;
     app.hits.suggest_card = Some(card);

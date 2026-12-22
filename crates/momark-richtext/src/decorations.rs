@@ -44,6 +44,15 @@ pub enum MarkStyle {
     Strikethrough(Color),
     /// 降低文字不透明度以弱化前景对比度（如 iA Writer 风格的 AI 归属文字淡化）。
     Dimmed(f32),
+    /// 正文标注。整条标注共享序号，配色、悬停与定位动画由视图在绘制时决定。
+    Annotation {
+        /// 当前列表中的文档顺序（从 1 起）。
+        index: usize,
+        /// 只有首段的首个可见字符带序号，折行和跨格式不重复。
+        first: bool,
+        /// 已复制的条目使用淡色角标。
+        copied: bool,
+    },
 }
 
 /// 行内虚文字（ghost text / inline widget）的绘制样式。

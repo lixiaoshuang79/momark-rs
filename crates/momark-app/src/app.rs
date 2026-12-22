@@ -556,6 +556,10 @@ pub enum Hover {
     TitleWordCount,
     /// 标题栏文件名右侧「在访达中显示」小箭头（1.x `.reveal-title-btn`）。
     TitleReveal,
+    /// 标题栏分屏标题中间的竖线（悬停变 ⇄，点击与左侧交换）。
+    TitleSwap,
+    /// 标题栏分屏右侧文档名后的关闭按钮。
+    TitleClose,
     /// 差异标签中的可点击目标。
     Diff(DiffTarget),
 }
@@ -580,6 +584,8 @@ impl Hover {
                 | Hover::HeadingRailButton
                 | Hover::SidebarButton
                 | Hover::TitleWordCount
+                | Hover::TitleSwap
+                | Hover::TitleClose
                 | Hover::Tab(..)
                 | Hover::TabList
                 | Hover::FocusMode

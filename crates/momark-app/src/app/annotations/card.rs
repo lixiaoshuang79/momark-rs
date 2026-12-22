@@ -178,7 +178,14 @@ impl App {
             .is_some_and(|(_, t)| now.duration_since(*t) >= RELAY_DELAY + RELAY)
         {
             self.annotations.relay = None;
-            self.annotations.deco_key = None;
+        }
+        if self
+            .annotations
+            .locate
+            .as_ref()
+            .is_some_and(|l| l.expired(now))
+        {
+            self.annotations.locate = None;
         }
         let Some(composer) = self.annotations.composer.as_mut() else {
             return;
@@ -205,6 +212,7 @@ impl App {
         let now = Instant::now();
         self.annotations.card_ghost.is_some()
             || self.annotations.relay.is_some()
+            || self.annotations.locate.is_some()
             || self
                 .annotations
                 .composer
@@ -285,13 +293,7 @@ impl App {
             self.request_redraw();
             return;
         };
-        if editing.is_none() {
-            self.mark_entering(&id);
-            self.annotations.relay = Some((id, Instant::now()));
-        }
-        self.annotations.synced_rev = self.editor.active().map(|d| d.revision);
-        self.annotations.generation += 1;
-        self.save_annotations();
+        self.finish_annotation(editing.is_none().then_some(id));
         self.leave_annotation_card(false);
     }
 

@@ -300,6 +300,8 @@ impl App {
         preview: bool,
         force_new_tab: bool,
     ) -> bool {
+        // 从其他入口打开文档：标签开进编辑窗格，前台从右栏停靠窗格退回编辑窗格。
+        self.leave_docked_focus();
         if self.is_folder(path) {
             self.open_folder(path);
             return true;
@@ -817,6 +819,7 @@ impl App {
 
     /// 新建未命名笔记，直接在排版视图里放好光标；写作工作区下优先在当前目录建文件并替换可复用标签。
     pub(in crate::app) fn new_file(&mut self) {
+        self.leave_docked_focus();
         if self.writing_workspace()
             && let Some(dir) = self.current_note_dir()
             && self.create_note_in_dir(dir, false)
@@ -850,6 +853,7 @@ impl App {
 
     /// 按纯 `.md` 模板内容新建未命名笔记。
     pub(in crate::app) fn new_file_from_template(&mut self, content: &str) {
+        self.leave_docked_focus();
         self.auto_save_active();
         let replaceable = self
             .writing_workspace()
@@ -968,6 +972,7 @@ impl App {
 
     /// 打开一个新的空标签页（不新建磁盘文件，由编辑区显示快捷入口）。
     pub(in crate::app) fn new_tab(&mut self) {
+        self.leave_docked_focus();
         self.auto_save_active();
         self.editor.new_empty_tab(t!("workspace-new-tab"));
         self.focus = Focus::Editor;
@@ -978,6 +983,8 @@ impl App {
 
     /// 循环切换标签：`forward` 为 `true` 时切到下一个，否则切到上一个；到两端后绕回。
     pub(in crate::app) fn cycle_tab(&mut self, forward: bool) {
+        // 右栏停靠窗格在前台时，切换标签针对左侧编辑窗格。
+        self.leave_docked_focus();
         let n = self.editor.tab_count();
 
         if n > 0 {
@@ -992,6 +999,7 @@ impl App {
 
     /// 按 0 基序号切换到第 `index + 1` 个标签（超出标签总数时忽略）。
     pub(in crate::app) fn focus_tab_number(&mut self, index: usize) {
+        self.leave_docked_focus();
         if index < self.editor.tab_count() {
             self.activate_tab(index);
         }

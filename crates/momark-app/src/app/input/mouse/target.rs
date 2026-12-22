@@ -166,6 +166,12 @@ impl App {
         if self.hits.title_reveal.contains(x, y) {
             return Target::TitleReveal;
         }
+        if self.hits.split_swap.contains(x, y) {
+            return Target::TitleSwap;
+        }
+        if self.hits.split_close.contains(x, y) {
+            return Target::TitleClose;
+        }
         if self.hits.document_title.contains(x, y) {
             return Target::TitlePath;
         }
@@ -200,9 +206,17 @@ impl App {
             return Target::RightPanelDivider;
         }
         if l.right_panel_visible.contains(x, y) {
-            return (self.hits.right_panel.iter())
+            if let Some(&(_, part)) = (self.hits.right_panel.iter())
                 .find(|(rect, _)| rect.contains(x, y))
-                .map_or(Target::Blocked, |&(_, part)| Target::RightPanel(part));
+            {
+                return Target::RightPanel(part);
+            }
+            // 右栏文档分屏：正文区是停靠窗格里的编辑器，按编辑区的目标处理。
+            let docked_editor = self.editor.panes.docked() == Some(self.editor.panes.focused)
+                && l.editor.contains(x, y);
+            if !docked_editor {
+                return Target::Blocked;
+            }
         }
         // 切换到非网页文件后，按钮收起的动画过程中不响应点击。
         if l.browser.contains(x, y) && self.browser_page().is_some() {
@@ -617,6 +631,10 @@ pub(super) enum Target {
     TitleWordCount,
     /// 标题栏文件名右侧「在访达中显示」按钮。
     TitleReveal,
+    /// 标题栏分屏标题中间的竖线：悬停变 ⇄，点击与左侧交换。
+    TitleSwap,
+    /// 标题栏分屏右侧文档名后的关闭按钮。
+    TitleClose,
     /// 顶栏空白处，按下后拖动窗口。
     TitleBar,
     /// 应用绘制的标题栏上的窗口按钮。

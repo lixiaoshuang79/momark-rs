@@ -168,6 +168,7 @@ impl App {
                 .is_some_and(|(from, pos)| self.link.shared.window_at_screen(pos, from).is_some());
         y < bar.y - OUTSIDE
             || y > bar.bottom() + OUTSIDE
+            || (self.right_panel.open && self.layout.right_panel_visible.contains(x, y))
             || other.is_some_and(|id| id != self.editor.panes.focused)
             || hits_other_window
     }
@@ -246,8 +247,8 @@ impl App {
                 && let Some((zone, path)) = self.right_split_drop()
                 && zone.contains(self.pointer.mouse.0, self.pointer.mouse.1)
             {
-                // 墨记 1.x：标签拖进右栏（或面板收起时窗口右缘的投放条）→ 在右侧分屏打开。
-                self.open_in_right_split(&path);
+                // 墨记 1.x：标签拖进右栏（或面板收起时窗口右缘的投放条）→ 在右栏文档档打开。
+                self.open_in_right_split_from_tab(&path);
                 self.request_redraw();
                 return;
             }

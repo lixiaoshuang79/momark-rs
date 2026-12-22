@@ -579,8 +579,14 @@ impl App {
         }
         self.animate_tab_close(index);
         // 不是前台窗格的标签：已经从各窗格去掉了，文档直接关掉。
+        // 右栏分屏里的文档在编辑窗格也保留着一个标签：关掉它即整篇关闭（同 1.x 关闭标签）。
+        let docked_doc = self.editor.docked_doc();
         let closed = match self.editor.documents.get(index) {
-            Some(doc) if index >= self.editor.tab_count() => self.editor.close_everywhere(doc.id),
+            Some(doc)
+                if index >= self.editor.tab_count() || docked_doc == Some(doc.id) =>
+            {
+                self.editor.close_everywhere(doc.id)
+            }
             _ => self.editor.close(index),
         };
         if let Some(doc) = closed {
@@ -671,6 +677,7 @@ impl App {
     }
 
     pub(crate) fn receive_tab_from_window(&mut self, doc: momark_editor::Document) {
+        self.leave_docked_focus();
         let index = self.editor.adopt_document(doc);
         self.activate_tab(index);
     }
@@ -694,6 +701,7 @@ impl App {
     pub(crate) fn receive_transferred_tab(&mut self, item: TransferredTab) -> Option<DocumentId> {
         match item {
             TransferredTab::Document(doc) => {
+                self.leave_docked_focus();
                 let index = self.editor.adopt_document(*doc);
                 self.activate_tab(index);
                 self.editor.documents.get(index).map(|d| d.id)

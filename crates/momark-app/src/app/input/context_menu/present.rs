@@ -334,19 +334,8 @@ impl App {
         );
         let entries = match &target {
             MenuTarget::WebPage => {
-                let zoom = self.right_panel.page().map_or(1.0, |p| p.zoom);
-                vec![
-                    MenuEntry::Item(MenuCommand::WebZoomIn, zoom < 3.0),
-                    MenuEntry::Item(MenuCommand::WebZoomOut, zoom > 0.25),
-                    MenuEntry::Item(MenuCommand::WebZoomReset, (zoom - 1.0).abs() > 0.01),
-                    MenuEntry::Item(MenuCommand::WebFitWidth, true),
-                    MenuEntry::Item(MenuCommand::WebMobileMode, true),
-                    MenuEntry::Separator,
-                    MenuEntry::Item(MenuCommand::WebOpenExternal, true),
-                    MenuEntry::Item(MenuCommand::WebCopyLink, true),
-                    MenuEntry::Separator,
-                    MenuEntry::Item(MenuCommand::WebClosePage, true),
-                ]
+                let Some(page) = self.right_panel.page() else { return };
+                page.menu_entries()
             }
             #[cfg(not(target_arch = "wasm32"))]
             MenuTarget::CustomTheme(index) => vec![
@@ -985,7 +974,8 @@ impl App {
                 );
             }
             if let Some(menu) = &mut self.overlays.context_menu {
-                let mut popup = PopupMenu::new(rows, at, (at_checked, right_aligned));
+                let mut popup = PopupMenu::new(rows, at, (at_checked, right_aligned || web_more_menu));
+                popup.web = web_more_menu;
                 popup.min_width = if app_menu { 236.0 } else { min_width };
                 if app_menu {
                     popup.search_placeholder = Some(t!("menu-search-commands").to_owned());

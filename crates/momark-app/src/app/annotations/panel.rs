@@ -308,6 +308,7 @@ impl App {
     }
 
     fn annotations_changed(&mut self) {
+        self.annotations.locate = None;
         self.annotations.generation += 1;
         self.save_annotations();
         self.request_redraw();
@@ -514,6 +515,7 @@ impl App {
         }
         let mut field = TextField::default();
         field.set_text(&a.note);
+        self.annotations.locate = None;
         self.annotations.ui.editing = Some((id.to_owned(), field));
         self.focus = crate::app::Focus::AnnotationEdit;
         self.request_redraw();
@@ -756,19 +758,34 @@ impl App {
             R::Global => Some("全局备注针对整篇文档，没有对应的正文位置"),
         };
         let doc = engine.doc();
-        let range = match target.status {
-            R::Range => target.ranges.first().and_then(|r| {
-                doc.block_by_path(&r.block_path)
-                    .and_then(|b| b.utf16_range_to_doc_bytes(r.start, r.end))
-            }),
-            _ => target
+        let block = target.status != R::Range;
+        let ranges: Vec<_> = if block {
+            target
                 .block_path
                 .as_ref()
                 .and_then(|p| doc.block_by_path(p))
-                .map(|b| b.source_range.start..b.source_range.start),
+                .map(|b| b.source_range.clone())
+                .into_iter()
+                .collect()
+        } else {
+            target
+                .ranges
+                .iter()
+                .filter_map(|r| {
+                    doc.block_by_path(&r.block_path)?
+                        .utf16_range_to_doc_bytes(r.start, r.end)
+                })
+                .collect()
         };
-        if let Some(range) = range {
-            self.jump_to_annotation_bytes(range);
+        self.annotations.locate = None;
+        if let Some(range) = ranges.first().cloned() {
+            self.annotations.locate =
+                Some(super::Locate::history(ranges, block, self.animations_on()));
+            self.jump_to_annotation_bytes(if block {
+                range.start..range.start
+            } else {
+                range
+            });
         }
         if let Some(message) = message {
             self.flash(message);
@@ -777,7 +794,7 @@ impl App {
 }
 
 impl App {
-    /// 选中正文里字节区间 `range`（空区间只移动光标）并滚到那里。
+    /// 预览按排版位置滚动，以标注本身提示目标；源码视图仍以实际选区定位。
     pub(in crate::app) fn jump_to_annotation_bytes(&mut self, range: std::ops::Range<usize>) {
         let Some(doc) = self.editor.active() else {
             return;
@@ -791,7 +808,12 @@ impl App {
             rope.byte_to_char(range.end.min(len)),
         );
         let (line, col) = momark_core::Lines::pos_to_line_col(doc.text(), a);
-        self.jump_to(line, col, b.saturating_sub(a));
+        if self.markdown_shown_area() == Some(self.layout.editor) {
+            self.focus = crate::app::Focus::Editor;
+            self.jump_to_markdown_heading(line, col, 0);
+        } else {
+            self.jump_to(line, col, b.saturating_sub(a));
+        }
     }
 }
 

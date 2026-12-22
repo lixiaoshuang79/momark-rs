@@ -388,6 +388,8 @@ impl App {
         if !open {
             return None;
         }
+        // 右侧文档开在编辑窗格；前台若是右栏停靠窗格先退回。
+        self.leave_docked_focus();
         let active = self.editor.active;
         // 右侧随文档编辑，需要立即有内容，因此就地读取。
         let index = self.editor.open(path);

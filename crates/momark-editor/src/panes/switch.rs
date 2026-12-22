@@ -25,6 +25,124 @@ impl Editor {
             .map_or((Vec::new(), None), |p| (p.tabs.clone(), p.active))
     }
 
+    /// 把右栏文档分屏的停靠窗格换到前台以外（调用方保证当前在前台时先换出去）。
+    pub fn docked_doc(&self) -> Option<DocumentId> {
+        let pane = self.panes.docked?;
+        if self.panes.focused == pane {
+            return self.active().map(|d| d.id);
+        }
+        self.panes
+            .other(pane)
+            .and_then(|p| p.active.or_else(|| p.tabs.first().copied()))
+    }
+
+    /// 回到右栏文档分屏之前的编辑窗格；不存在时退回窗格树的第一个窗格。
+    pub fn return_pane(&self) -> Option<PaneId> {
+        let tree = self.panes.tree.panes();
+        self.panes
+            .return_to
+            .filter(|pane| tree.contains(pane))
+            .or_else(|| tree.first().copied())
+    }
+
+    /// 把前台换回编辑窗格（右栏停靠窗格不能接收新标签）：前台不是停靠窗格时什么也不做。
+    pub(crate) fn leave_docked_front(&mut self) {
+        if self.panes.docked.is_some() && self.panes.docked == Some(self.panes.focused)
+            && let Some(back) = self.return_pane()
+        {
+            self.focus_pane(back);
+        }
+    }
+
+    /// 把文档 `doc` 停靠到右栏文档分屏：新分一个只放 `doc` 的停靠窗格，视图从 `from` 复制。
+    /// 已有停靠窗格或文档不存在时返回 `None`。
+    pub fn dock(&mut self, doc: DocumentId, from: PaneId) -> Option<PaneId> {
+        let index = self.index_of(doc)?;
+        if self.panes.docked.is_some() {
+            return None;
+        }
+        let pane = self.panes.allocate();
+        self.documents[index].copy_view(from, pane);
+        self.panes.others.push(PaneTabs {
+            id: pane,
+            tabs: vec![doc],
+            active: Some(doc),
+        });
+        self.panes.docked = Some(pane);
+        Some(pane)
+    }
+
+    /// 取消右栏文档分屏：去掉停靠窗格和它收着的视图，文档仍留在它原来的编辑窗格；返回停靠的文档。
+    pub fn undock(&mut self) -> Option<DocumentId> {
+        let pane = self.panes.docked?;
+        if self.panes.focused == pane {
+            let back = self.return_pane();
+            self.panes.return_to = None;
+            if let Some(back) = back {
+                self.focus_pane(back);
+            }
+        }
+        let pane = self.panes.docked.take()?;
+        self.panes.return_to = None;
+        let at = self.panes.others.iter().position(|p| p.id == pane)?;
+        let tabs = self.panes.others.remove(at);
+        let doc = tabs.active.or_else(|| tabs.tabs.first().copied());
+        for id in tabs.tabs {
+            if let Some(index) = self.index_of(id) {
+                self.documents[index].forget_view(pane);
+            }
+        }
+        doc
+    }
+
+    /// 交换右栏停靠文档与编辑窗格 `main` 的当前文档：左侧换成停靠文档，停靠窗格换成左侧文档。
+    /// 两者相同或缺少任一文档时返回 `false`。
+    pub fn swap_docked(&mut self, main: PaneId) -> bool {
+        let Some(docked) = self.panes.docked else {
+            return false;
+        };
+        let Some(right_doc) = self.docked_doc() else {
+            return false;
+        };
+        let was_docked = self.panes.focused == docked;
+        if was_docked && !self.focus_pane(main) {
+            return false;
+        }
+        let Some(left_doc) = self.active().map(|d| d.id).filter(|_| self.panes.focused == main)
+        else {
+            if was_docked {
+                self.focus_pane(docked);
+            }
+            return false;
+        };
+        if left_doc == right_doc {
+            if was_docked {
+                self.focus_pane(docked);
+            }
+            return false;
+        }
+        let Some(right_index) = self.index_of(right_doc).filter(|&i| i < self.panes.shown)
+        else {
+            if was_docked {
+                self.focus_pane(docked);
+            }
+            return false;
+        };
+        // 停靠文档此前已在编辑窗格的标签里：左侧切到它；左侧文档的视图复制给停靠窗格。
+        let left_index = self.index_of(left_doc).unwrap_or(0);
+        self.documents[left_index].copy_view(main, docked);
+        self.documents[right_index].forget_view(docked);
+        self.active = Some(right_index);
+        if let Some(pane) = self.panes.others.iter_mut().find(|p| p.id == docked) {
+            pane.tabs = vec![left_doc];
+            pane.active = Some(left_doc);
+        }
+        if was_docked {
+            self.focus_pane(docked);
+        }
+        true
+    }
+
     /// 把前台窗格按 `axis` 拆开，新窗格在后（右边或下边），打开当前标签，光标和滚动位置相同，
     /// 并成为前台。没有当前标签时不拆，返回 `None`。
     pub fn split(&mut self, axis: Axis) -> Option<PaneId> {
@@ -61,6 +179,14 @@ impl Editor {
             return false;
         };
         let old = self.panes.focused;
+        if old == pane {
+            return false;
+        }
+        if self.panes.docked == Some(pane) {
+            self.panes.return_to = Some(old);
+        } else if self.panes.docked == Some(old) {
+            self.panes.return_to = None;
+        }
         let leaving = PaneTabs {
             id: old,
             tabs: self.tabs().iter().map(|d| d.id).collect(),
@@ -125,12 +251,32 @@ impl Editor {
     }
 
     /// 前台窗格没有标签、又不是唯一的窗格时去掉它，前台换成它后面的窗格（没有时换成前面的）；
-    /// 返回是否去掉了。
+    /// 返回是否去掉了。前台是右栏停靠窗格时只收起停靠并回到原来的编辑窗格。
     pub fn drop_empty_pane(&mut self) -> bool {
-        if self.panes.shown != 0 || !self.panes.is_split() {
+        if self.panes.shown != 0 {
             return false;
         }
         let gone = self.panes.focused;
+        if self.panes.docked == Some(gone) {
+            self.panes.docked = None;
+            self.panes.return_to = None;
+            if let Some(at) = self.panes.others.iter().position(|p| p.id == gone) {
+                let tabs = self.panes.others.remove(at);
+                for id in tabs.tabs {
+                    if let Some(index) = self.index_of(id) {
+                        self.documents[index].forget_view(gone);
+                    }
+                }
+            }
+            let back = self.return_pane();
+            if let Some(back) = back {
+                self.focus_pane(back);
+            }
+            return true;
+        }
+        if !self.panes.is_tree_split() {
+            return false;
+        }
         let order = self.panes.tree.panes();
         let at = order.iter().position(|p| *p == gone).unwrap_or(0);
         let next = order.get(at + 1).or(order.get(at.wrapping_sub(1))).copied();
@@ -164,16 +310,26 @@ impl Editor {
         if other.tabs.is_empty() {
             self.panes.others.remove(at);
             self.panes.tree.remove(pane);
+            if self.panes.docked == Some(pane) {
+                self.panes.docked = None;
+                self.panes.return_to = None;
+            }
         }
         if let Some(document) = self.documents.iter_mut().find(|d| d.id == doc) {
             document.forget_view(pane);
         }
     }
 
-    /// 合并全部窗格：其他窗格的标签依次加到前台窗格的后面（已有的不重复）。
+    /// 合并全部窗格：其他窗格的标签依次加到前台窗格的后面（已有的不重复）。右栏停靠窗格不参与。
     pub fn unsplit(&mut self) {
+        let docked = self.panes.docked;
         let others = std::mem::take(&mut self.panes.others);
+        let mut kept = Vec::new();
         for pane in &others {
+            if Some(pane.id) == docked {
+                kept.push(pane.clone());
+                continue;
+            }
             for id in &pane.tabs {
                 if let Some(index) = self.index_of(*id).filter(|&i| i >= self.panes.shown) {
                     let mut doc = self.documents.remove(index);
@@ -185,9 +341,12 @@ impl Editor {
         }
         for doc in &mut self.documents {
             for pane in &others {
-                doc.forget_view(pane.id);
+                if Some(pane.id) != docked {
+                    doc.forget_view(pane.id);
+                }
             }
         }
+        self.panes.others = kept;
         self.panes.tree = Node::Pane(self.panes.focused);
     }
 
@@ -195,6 +354,8 @@ impl Editor {
     ///
     /// 第一个窗格成为前台；标签中已关闭的文档略去，没有任何标签的窗格不恢复。
     pub fn restore_panes(&mut self, tree: Node, panes: Vec<PaneTabs>) {
+        self.panes.docked = None;
+        self.panes.return_to = None;
         let ids = tree.panes();
         let mut panes: Vec<PaneTabs> = (panes.into_iter())
             .filter(|p| ids.contains(&p.id))

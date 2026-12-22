@@ -60,6 +60,8 @@ pub(super) fn draw_tooltip(app: &App, frame: &mut Frame<'_>) {
                 Some(tip) => (app.hits.title_word_count, tip),
                 None => return,
             },
+            Hover::TitleSwap => (app.hits.split_swap, "与左侧交换".to_owned()),
+            Hover::TitleClose => (app.hits.split_close, "关闭右侧文档".to_owned()),
             Hover::AppMenuButton => (
                 app.layout.app_menu_button,
                 format!("{}{}Alt", t!("menu-app-menu"), crate::layout::TIP_KEY),

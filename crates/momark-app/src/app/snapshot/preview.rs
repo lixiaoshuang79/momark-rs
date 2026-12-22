@@ -28,6 +28,7 @@ mod reading;
 mod reflow;
 mod screenshots;
 mod selection;
+mod slash_menu;
 mod stage3;
 mod stage4;
 mod tables;

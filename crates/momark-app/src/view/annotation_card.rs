@@ -41,9 +41,15 @@ fn outline(frame: &mut Frame<'_>, r: Rect, radius: f32, color: Color, clip: Rect
 }
 
 pub(super) fn draw_annotation_card(app: &mut App, frame: &mut Frame<'_>) {
-    let Some(anchor) = app.annotations.composer.as_ref().and_then(|c| c.anchor) else {
+    let Some(composer) = app.annotations.composer.as_ref() else {
         return;
     };
+    let Some(initial) = composer.anchor else {
+        return;
+    };
+    // 标注档展开会改变正文的列宽，跟随重新折行后的选区末尾。
+    let anchor = app.annotation_anchor_rect(composer.end).unwrap_or(initial);
+    let editing = composer.fx.editing.is_some();
     let t = app.ui_tokens;
     let c = t.colors;
     let phrases = app.quick_phrases();
@@ -138,7 +144,11 @@ pub(super) fn draw_annotation_card(app: &mut App, frame: &mut Frame<'_>) {
         11.5,
         x,
         ui_baseline(app, head, 11.5),
-        "标注",
+        if editing {
+            "标注 · 编辑"
+        } else {
+            "标注"
+        },
         c.accent,
         clip,
     );

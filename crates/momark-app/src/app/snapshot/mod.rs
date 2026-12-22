@@ -29,6 +29,7 @@ mod memory;
 mod momark;
 mod pictures;
 mod preview;
+mod right_panel_doc;
 mod settings;
 mod shots;
 mod status;

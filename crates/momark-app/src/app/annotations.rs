@@ -14,25 +14,25 @@ use std::path::PathBuf;
 
 use momark_annotations::{AnnotationEngine, AnnotationSavePayload, AnnotationStore};
 
-use momark_core::Lines;
-
 mod auto_history;
 mod card;
 mod drawer;
+mod highlight;
 mod panel;
 mod phrases;
 mod snapshot_snippet;
 pub(crate) use auto_history::AutoHistoryShown;
 pub(crate) use card::{CardFx, CardGhost};
 pub(crate) use drawer::copied_drawer_layout;
+pub(crate) use highlight::{AnnotationPaint, Locate};
+pub(crate) use panel::{
+    AnnView, ArchiveWhich, CardStatus, ENTER_GLOW, ENTER_IN, HistoryItem, HistoryStatus, PanelUi,
+    card_status,
+};
 pub(crate) use phrases::{
     ERROR as PHRASE_ERROR, OPEN as PHRASE_OPEN, PhraseKey, PhrasePart, PhraseSheet,
     ROW_H as PHRASE_ROW_H, SHAKE as PHRASE_SHAKE, SHIFT as PHRASE_SHIFT, UNDO as PHRASE_UNDO,
     len_hint as phrase_len_hint,
-};
-pub(crate) use panel::{
-    AnnView, ArchiveWhich, CardStatus, ENTER_GLOW, ENTER_IN, HistoryItem, HistoryStatus, PanelUi,
-    card_status,
 };
 pub(crate) use snapshot_snippet::HistorySnippet;
 
@@ -72,6 +72,9 @@ pub(crate) struct AnnotationsHost {
     pub(crate) deco_key: Option<(u64, u64)>,
     /// 本插件放进批注装饰层的装饰编号（更新时只删这些）。
     pub(crate) deco_ids: Vec<momark_richtext::DecorationId>,
+    /// 与正文和面板共用同一份顺序；只在标注变化时更新。
+    order: HashMap<String, usize>,
+    pub(crate) locate: Option<Locate>,
     /// 标注档的界面状态。
     pub(crate) ui: PanelUi,
     /// 最近一次复制到剪贴板的全文。
@@ -145,17 +148,15 @@ impl App {
 
     /// 让标注跟上当前文档：换了文档就载入，正文改过就重定位。返回是否有变化。
     pub(crate) fn sync_annotations(&mut self) -> bool {
-        if !self.annotations_on() {
+        let current = self.editor.active().filter(|_| self.annotations_on());
+        let Some((doc, path)) = current.and_then(|doc| doc.path.clone().map(|path| (doc, path))) else {
             let had = self.annotations.engine.take().is_some();
             self.annotations.path = None;
-            return had;
-        }
-        let Some(doc) = self.editor.active() else {
-            return false;
-        };
-        let Some(path) = doc.path.clone() else {
-            let had = self.annotations.engine.take().is_some();
-            self.annotations.path = None;
+            self.annotations.locate = None;
+            self.annotations.relay = None;
+            if had {
+                self.annotations.generation += 1;
+            }
             return had;
         };
         let rev = doc.revision;
@@ -183,6 +184,8 @@ impl App {
                 }
                 None => None,
             };
+            self.annotations.locate = None;
+            self.annotations.relay = None;
             self.annotations.engine = engine;
             self.annotations.path = Some(path);
             self.annotations.synced_rev = Some(rev);
@@ -210,6 +213,8 @@ impl App {
                     engine.relocate();
                 });
             }
+            // 定位的字节范围只对点击时的原文有效。
+            self.annotations.locate = None;
             self.annotations.synced_rev = Some(rev);
             self.annotations.generation += 1;
             if let Some(baseline) = self.annotations.pending_auto_history.remove(&path) {
@@ -408,6 +413,7 @@ impl App {
                 fx.editing = Some(id);
             }
         }
+        self.annotations.locate = None;
         self.annotations.card_ghost = None;
         self.annotations.composer = Some(Composer {
             start,
@@ -421,11 +427,6 @@ impl App {
         // 1.x `annotationStore.REVEAL()`：引擎一发出「标注请求」事件就让右栏背后对齐标注档
         // 并展开——跟卡片浮在选区下方同时发生，不是等保存后才切；卡片收起时面板已经候在那。
         self.reveal_right_panel_tab(crate::app::right_panel::PanelTab::Annotations);
-        if anchor.is_some() {
-            // 1.x：选区下方弹出标注卡片，不借道右栏输入框，但右栏仍已切到标注档（见上）。
-            self.request_redraw();
-            return;
-        }
         self.request_redraw();
     }
 
@@ -446,10 +447,14 @@ impl App {
             e.add_from_byte_range(composer.start, composer.end, &note)
                 .map(|a| a.id.clone())
         });
-        if let Some(id) = &added {
-            self.mark_entering(id);
+        if let Some(id) = added {
+            self.finish_annotation(Some(id));
+        } else {
+            self.notify(
+                crate::app::NoticeKind::Warning,
+                "选中的文字无法定位，标注没有保存",
+            );
         }
-        self.finish_new_annotation(added.is_some());
     }
 
     /// 新建前让引擎内容跟上当前正文（没有标注时同步会被跳过）。
@@ -469,13 +474,18 @@ impl App {
         }
     }
 
-    fn finish_new_annotation(&mut self, added: bool) {
-        if !added {
-            self.notify(
-                crate::app::NoticeKind::Warning,
-                "选中的文字无法定位，标注没有保存",
-            );
-            return;
+    fn finish_annotation(&mut self, new_id: Option<String>) {
+        if let Some(id) = new_id {
+            self.set_annotation_view(AnnView::Current);
+            self.mark_entering(&id);
+            self.annotations.relay = self
+                .animations_on()
+                .then(|| (id, std::time::Instant::now()));
+        }
+        // 保存后由标注高亮接替临时选区，避免两层底色叠加，下一次输入也不会替换引文。
+        if let Some(doc) = self.editor.active_mut() {
+            let head = doc.selection.head;
+            doc.selection = momark_core::Selection::new(head, head);
         }
         self.annotations.synced_rev = self.editor.active().map(|d| d.revision);
         self.annotations.generation += 1;
@@ -511,7 +521,7 @@ impl App {
         }
     }
 
-    /// 点击列表里的标注：选中正文里对应的文字并滚到那里。
+    /// 点击列表里的标注：滚到首段，同时点亮整条标注。
     pub(in crate::app) fn reveal_annotation(&mut self, id: &str) {
         let Some(engine) = self.annotations.engine.as_ref() else {
             return;
@@ -524,19 +534,8 @@ impl App {
             self.flash("这条标注的原文已不存在");
             return;
         };
-        let Some(doc) = self.editor.active() else {
-            return;
-        };
-        let Some(rope) = doc.text().rope() else {
-            return;
-        };
-        let len = rope.len_bytes();
-        let (a, b) = (
-            rope.byte_to_char(range.start.min(len)),
-            rope.byte_to_char(range.end.min(len)),
-        );
-        let (line, col) = doc.text().pos_to_line_col(a);
-        self.jump_to(line, col, b.saturating_sub(a));
+        self.annotations.locate = Some(Locate::current(id, self.animations_on()));
+        self.jump_to_annotation_bytes(range);
     }
 
     /// 装饰层：当前文档标注的正文高亮。
@@ -550,23 +549,31 @@ impl App {
         }
         self.annotations.deco_key = key;
         const BASE: u64 = 0x2000_0000_0000_0000;
-        let color = self.palette.accent.alpha(0.16);
+        self.annotations.order.clear();
         let mut built = Vec::new();
         if let Some(engine) = self.annotations.engine.as_ref() {
-            for (i, annotation) in engine.list().iter().filter(|a| !a.archived).enumerate() {
-                for (j, range) in
-                    momark_annotations::resolve_to_markdown_bytes(engine.doc(), annotation)
-                        .into_iter()
-                        .enumerate()
-                {
-                    if range.start < range.end {
-                        built.push(momark_richtext::Decoration::mark(
-                            momark_richtext::DecorationId(BASE + (i as u64) * 64 + j as u64),
-                            momark_richtext::DecorationLayer::Annotation,
-                            momark_richtext::ByteOffset::range(range),
-                            momark_richtext::MarkStyle::Background(color),
-                        ));
-                    }
+            for (i, annotation) in engine
+                .list()
+                .into_iter()
+                .filter(|a| !a.archived)
+                .enumerate()
+            {
+                let index = i + 1;
+                let ranges =
+                    momark_annotations::resolve_to_markdown_bytes(engine.doc(), &annotation);
+                self.annotations.order.insert(annotation.id, index);
+                for (j, range) in ranges.into_iter().enumerate() {
+                    // 连续编号，跨 64 个以上段落的长标注也不与下一条冲突。
+                    built.push(momark_richtext::Decoration::mark(
+                        momark_richtext::DecorationId(BASE + built.len() as u64),
+                        momark_richtext::DecorationLayer::Annotation,
+                        momark_richtext::ByteOffset::range(range),
+                        momark_richtext::MarkStyle::Annotation {
+                            index,
+                            first: j == 0,
+                            copied: annotation.copied,
+                        },
+                    ));
                 }
             }
         }

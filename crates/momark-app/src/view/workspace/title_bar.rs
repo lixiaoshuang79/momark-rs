@@ -103,6 +103,107 @@ fn home_dir() -> Option<std::path::PathBuf> {
         .map(std::path::PathBuf::from)
 }
 
+/// 顶栏分屏标题的两侧文档：左侧是编辑窗格当前文档，右侧是右栏停靠文档（同 1.x「文件A | 文件B」）。
+struct SplitTitle {
+    left_id: momark_editor::DocumentId,
+    left_name: String,
+    right_id: momark_editor::DocumentId,
+    right_name: String,
+}
+
+/// 需要显示分屏标题时返回两侧文档；未停靠、标注档或缺少文档时为 `None`。
+fn split_title(app: &App) -> Option<SplitTitle> {
+    if app.library_shown() || app.right_panel.tab == crate::app::right_panel::PanelTab::Annotations {
+        return None;
+    }
+    let right_id = app.docked_doc_id()?;
+    let panes = &app.editor.panes;
+    let left_id = if panes.docked() == Some(panes.focused) {
+        app.editor.return_pane().and_then(|pane| {
+            let (tabs, active) = app.editor.pane_tabs(pane);
+            active.or_else(|| tabs.first().copied())
+        })
+    } else {
+        app.editor.active().map(|d| d.id)
+    }?;
+    let left = app.editor.document(left_id)?;
+    let right = app.editor.document(right_id)?;
+    Some(SplitTitle {
+        left_id,
+        left_name: left.name().into_owned(),
+        right_id,
+        right_name: right.name().into_owned(),
+    })
+}
+
+/// 绘制顶栏分屏标题：`文件A | 文件B ×`。竖线平时是一条淡线，悬停变 ⇄ 可点交换；右侧文档名后
+/// 的 × 关闭右栏分屏（同 1.x `titleBar/index.vue`）。
+fn draw_split_title(app: &mut App, frame: &mut Frame<'_>, bar: Rect, title: &SplitTitle) {
+    let tokens = app.ui_tokens;
+    let c = &tokens.colors;
+    let bold = Faux {
+        bold: true,
+        ..Faux::default()
+    };
+    let size = 14.0;
+    let can_swap = title.left_id != title.right_id;
+    let max_w = (bar.w - 2.0 * TITLE_SIDE_RESERVE).max(80.0);
+    let sep_w = 24.0;
+    let close_w = 22.0;
+    let each = ((max_w - sep_w - close_w - 16.0) * 0.5).max(40.0);
+    let left = crate::layout::fit_text(&title.left_name, each, true, |s| {
+        frame.measure_faux(FontKind::Ui, bold, size, s)
+    });
+    let right = crate::layout::fit_text(&title.right_name, each, true, |s| {
+        frame.measure_faux(FontKind::Ui, bold, size, s)
+    });
+    let lw = frame.measure_faux(FontKind::Ui, bold, size, &left);
+    let rw = frame.measure_faux(FontKind::Ui, bold, size, &right);
+    let total = lw + sep_w + rw + close_w;
+    let start_x = (bar.x + (bar.w - total) / 2.0).round();
+    let baseline = ui_baseline(app, bar, size);
+
+    // 左侧文件名。
+    frame.text_faux(FontKind::Ui, bold, size, start_x, baseline, &left, c.muted, bar);
+    // 中间竖线：悬停（可交换时）变 ⇄。
+    let sep = Rect::new(start_x + lw + 2.0, bar.y + 6.0, sep_w - 4.0, bar.h - 12.0);
+    let swap_hover = can_swap && app.pointer.hover == Hover::TitleSwap;
+    if swap_hover {
+        frame.rect_clipped(sep, c.hover, 5.0, bar);
+        icons::swap(
+            frame,
+            (sep.x + sep.w / 2.0, sep.y + sep.h / 2.0),
+            c.accent,
+            bar,
+        );
+    } else {
+        let line = Rect::new(
+            (sep.x + sep.w * 0.5 - 0.5).round(),
+            sep.y + 6.0,
+            1.0,
+            (sep.h - 12.0).max(0.0),
+        );
+        frame.rect_clipped(line, c.line_strong, 0.0, bar);
+    }
+    // 右侧文件名与关闭 ×。
+    let rx = start_x + lw + sep_w;
+    frame.text_faux(FontKind::Ui, bold, size, rx, baseline, &right, c.muted, bar);
+    let close = Rect::new(rx + rw + 4.0, bar.y + (bar.h - 18.0) / 2.0, 18.0, 18.0);
+    let close_hover = app.pointer.hover == Hover::TitleClose;
+    if close_hover {
+        frame.rect_clipped(close, c.hover, 5.0, bar);
+    }
+    icons::close(
+        frame,
+        (close.x + close.w / 2.0, close.y + close.h / 2.0),
+        5.5,
+        if close_hover { c.ink } else { c.muted },
+        bar,
+    );
+    app.hits.split_swap = if can_swap { sep } else { Rect::default() };
+    app.hits.split_close = close;
+}
+
 /// 绘制 40px 顶部标题栏，并记录中间标题路径和右侧字数按钮的命中区域。
 pub(in crate::view) fn draw_title_bar(app: &mut App, frame: &mut Frame<'_>) {
     let bar = app.layout.title_bar;
@@ -113,12 +214,9 @@ pub(in crate::view) fn draw_title_bar(app: &mut App, frame: &mut Frame<'_>) {
     let c = &tokens.colors;
     frame.rect(bar, c.bg);
 
-    let active_doc = (!app.library_shown())
-        .then(|| app.editor.active())
-        .flatten();
-
+    let split_title = split_title(app);
     // 切换文档时自动恢复为缩略路径展开态。
-    let active_id = active_doc.map(|d| d.id);
+    let active_id = app.editor.active().map(|d| d.id);
     if app.status.title_path_doc != active_id {
         app.status.title_path_doc = active_id;
         app.status.title_path_collapsed = false;
@@ -132,7 +230,12 @@ pub(in crate::view) fn draw_title_bar(app: &mut App, frame: &mut Frame<'_>) {
     // 1. 中间居中标题 / 缩略路径（无文件时显示品牌字样「墨记」）。
     // 同 1.x `.title-path`：「未保存圆点（7）· 8 · 文件名 · 8+6 · 在访达中显示（18）」，圆点和
     // 箭头平时透明但占位，整组居中；文字恒为 `muted`，文件名悬停变 `accent`。
-    if let Some(doc) = active_doc {
+    if let Some(title) = &split_title {
+        draw_split_title(app, frame, bar, title);
+    } else if let Some(doc) = (!app.library_shown())
+        .then(|| app.editor.active())
+        .flatten()
+    {
         let home = home_dir();
         let raw_title = match (&doc.path, app.status.title_path_collapsed) {
             (Some(path), false) => compact_path_label(path, home.as_deref()),
@@ -249,6 +352,9 @@ pub(in crate::view) fn draw_title_bar(app: &mut App, frame: &mut Frame<'_>) {
     }
 
     // 2. 右侧「已保存 / 字数」统计区（规范 2.2：`right: 12px`, `gap: 12px`, `--f11` 14.67px）。
+    let active_doc = (!app.library_shown())
+        .then(|| app.editor.active())
+        .flatten();
     let Some(doc) = active_doc.filter(|d| d.edits_text() && !d.is_pending()) else {
         return;
     };

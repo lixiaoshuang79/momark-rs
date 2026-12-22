@@ -133,6 +133,11 @@ pub struct Panes {
     /// `Editor::documents` 中属于前台窗格的标签个数。
     pub(crate) shown: usize,
     next: u32,
+    /// 右栏文档分屏的停靠窗格：它记在 `others` 里（或在前台时即前台），不进 `tree`，
+    /// 只放一个文档，不参与拆分与合并。
+    pub(crate) docked: Option<PaneId>,
+    /// 进入停靠窗格之前前台的编辑窗格；离开停靠窗格时回到这里。
+    pub(crate) return_to: Option<PaneId>,
 }
 
 impl Default for Panes {
@@ -143,14 +148,31 @@ impl Default for Panes {
             others: Vec::new(),
             shown: 0,
             next: 1,
+            docked: None,
+            return_to: None,
         }
     }
 }
 
 impl Panes {
-    /// 是否拆分过（不止一个窗格）。
+    /// 是否拆分过（不止一个窗格，含右栏文档分屏）。
     pub fn is_split(&self) -> bool {
         !self.others.is_empty()
+    }
+
+    /// 窗格树是否真的拆成了多个编辑窗格（不含右栏文档分屏）。
+    pub fn is_tree_split(&self) -> bool {
+        self.tree.panes().len() > 1
+    }
+
+    /// 右栏文档分屏的停靠窗格。
+    pub fn docked(&self) -> Option<PaneId> {
+        self.docked
+    }
+
+    /// 窗格 `id` 是否是右栏文档分屏的停靠窗格。
+    pub fn is_docked(&self, id: PaneId) -> bool {
+        self.docked == Some(id)
     }
 
     /// 分配一个新的窗格编号。

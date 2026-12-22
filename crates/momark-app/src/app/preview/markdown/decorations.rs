@@ -60,6 +60,10 @@ impl App {
                 }
             }
         }
+        if self.preview.markdown.decorations_revision.is_none() {
+            // 预览会话重置后重新挂载装饰，哪怕文档版本和标注列表都没变。
+            self.annotations.deco_key = None;
+        }
         self.preview.markdown.decorations_revision = Some(doc_rev);
 
         // 2. 同步实时编辑预览的查找匹配高亮层（`DecorationLayer::Search`）。
@@ -128,7 +132,9 @@ impl App {
                     set.upsert(d);
                 }
             }
-        } else if self.annotations.deco_key.take().is_some() {
+        } else if !self.annotations.deco_ids.is_empty() {
+            self.annotations.deco_key = None;
+            self.annotations.locate = None;
             let set = &mut self.preview.markdown.session.decorations;
             for id in std::mem::take(&mut self.annotations.deco_ids) {
                 set.remove(id);

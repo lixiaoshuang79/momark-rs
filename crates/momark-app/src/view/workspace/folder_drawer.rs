@@ -233,16 +233,18 @@ fn draw_card(app: &mut App, frame: &mut Frame<'_>) -> Rect {
     let chips_row = Rect::new(card.x + 10.0, filter_box.bottom(), card.w - 20.0, CHIPS_H);
     let chip_size = 11.5 * scale;
     let md_only = app.panels.folder_drawer.markdown_only;
-    let md_label = format!("Markdown  {}", app.panels.folder_drawer.markdown_count());
-    let all_label = format!("全部  {}", app.panels.folder_drawer.total_count());
     let chip_y = chips_row.y + 8.0;
-
+    let count_size = 10.0 * scale;
+    let count_style = Faux { weight: Some(500), ..Default::default() };
     let mut cx = chips_row.x;
-    for (text, active, hit_kind) in [
-        (&md_label, md_only, DrawerHit::ChipMarkdown),
-        (&all_label, !md_only, DrawerHit::ChipAll),
+    for (text, count, active, hit_kind) in [
+        ("Markdown", app.panels.folder_drawer.markdown_count(), md_only, DrawerHit::ChipMarkdown),
+        ("全部", app.panels.folder_drawer.total_count(), !md_only, DrawerHit::ChipAll),
     ] {
-        let w = (frame.measure(FontKind::Ui, chip_size, text) + 16.0).ceil();
+        let count = count.to_string();
+        let name_w = frame.measure(FontKind::Ui, chip_size, text);
+        let count_w = frame.measure_faux(FontKind::Mono, count_style, count_size, &count);
+        let w = (name_w + 5.0 + count_w + 16.0).ceil();
         let chip = Rect::new(cx, chip_y, w, 22.0);
         let hovered = hover == Some(hit_kind);
         if active {
@@ -251,15 +253,15 @@ fn draw_card(app: &mut App, frame: &mut Frame<'_>) -> Rect {
             if hovered {
                 frame.rect_clipped(chip, t.colors.hover, 11.0, card);
             }
-            // 细边框胶囊
-            let border = chip.inset(-0.5, -0.5);
-            let inner = frame.covered(chip, 11.0);
-            frame.rect_except(border, t.colors.line_strong, 11.5, inner);
+            // covered 只是跳过内部矩形的绘制优化，不能拿来挖空胶囊两端。
+            inset_outline(frame, chip, 11.0, t.colors.line_strong, card);
         }
-        let fg = if active { t.colors.bg } else { t.colors.muted };
+        let fg = if active { t.colors.bg } else if hovered { t.colors.ink } else { t.colors.muted };
         label(frame, app, chip_size, (chip.x + 8.0, chip), text, fg, chip);
+        frame.text_faux(FontKind::Mono, count_style, count_size, chip.x + 8.0 + name_w + 5.0,
+            ui_baseline(app, chip, count_size), &count, fg.alpha(fg.a * 0.7), chip);
         hits.push((chip, hit_kind));
-        cx += w + 6.0;
+        cx += w + 4.0;
     }
 
     let sort_btn = Rect::new(chips_row.right() - 22.0, chip_y, 22.0, 22.0);
@@ -450,10 +452,8 @@ fn draw_card(app: &mut App, frame: &mut Frame<'_>) -> Rect {
         } else {
             t.colors.surface_2
         };
-        let border = rect.inset(-0.5, -0.5);
-        let covered = frame.covered(rect, t.radii.row);
-        frame.rect_except(border, t.colors.line_strong, t.radii.row + 0.5, covered);
         frame.rect_clipped(rect, fill, t.radii.row, card);
+        inset_outline(frame, rect, t.radii.row, t.colors.line_strong, card);
         let btn_size = 12.5 * scale;
         let tw = frame.measure(FontKind::Ui, btn_size, text);
         label(
@@ -470,4 +470,10 @@ fn draw_card(app: &mut App, frame: &mut Frame<'_>) -> Rect {
 
     app.panels.folder_drawer.hits = hits;
     card
+}
+
+fn inset_outline(frame: &mut Frame<'_>, rect: Rect, radius: f32, color: Color, clip: Rect) {
+    let r = rect.inset(0.25, 0.25);
+    let outline = icons::rounded_outline(r.x, r.y, r.w, r.h, radius - 0.25);
+    frame.stroke(&outline, 0.5, color, clip);
 }

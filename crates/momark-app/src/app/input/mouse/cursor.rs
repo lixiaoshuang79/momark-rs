@@ -4,7 +4,7 @@ use super::*;
 
 impl App {
     /// 返回窗口坐标 (`x`, `y`)（逻辑像素）处的悬停目标。
-    pub(in crate::app) fn hover_at(&self, x: f32, y: f32) -> Hover {
+    pub(crate) fn hover_at(&self, x: f32, y: f32) -> Hover {
         let l = &self.layout;
         // 窗口内的菜单位于最上层，打开期间下方的部件不产生悬停。
         if self.popup().is_some() {
@@ -140,6 +140,8 @@ impl App {
             Target::TitlePath => Hover::TitlePath,
             Target::TitleWordCount => Hover::TitleWordCount,
             Target::TitleReveal => Hover::TitleReveal,
+            Target::TitleSwap => Hover::TitleSwap,
+            Target::TitleClose => Hover::TitleClose,
             // 遮挡下方但没有按钮的区域，以及没有悬停效果的部件：输入条、顶栏空白、编辑区文字。
             Target::Blocked
             | Target::Prompt
@@ -373,6 +375,8 @@ impl App {
                 | Hover::TitlePath
                 | Hover::TitleWordCount
                 | Hover::TitleReveal
+                | Hover::TitleSwap
+                | Hover::TitleClose
                 | Hover::HeadingRailButton
                 | Hover::HeadingRail(_)
         ) || self.terminal.link.is_some()

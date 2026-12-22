@@ -24,6 +24,7 @@ use crate::app::right_panel::{WebCommand, WebPage};
 
 struct View {
     web: Retained<AnyObject>,
+    menu: Option<MenuOverlay>,
     _delegate: Retained<AnyObject>,
     shown: bool,
     /// 当前已下发给 `customUserAgent` 的移动端样式状态，避免每帧重复设置。
@@ -62,7 +63,7 @@ thread_local! {
 
 /// 按本帧的页签与内容区摆放网页视图，执行待办指令并读回状态。`content` 为 `None`（面板收起、
 /// 切到别的档或插件关闭）时全部隐藏；页签被关掉的网页视图销毁。
-pub(crate) fn sync(window: &Window, pages: &mut [WebPage], active: usize, content: Option<Rect>) {
+pub(crate) fn sync(window: &Window, pages: &mut [WebPage], active: usize, content: Option<Rect>, menu: Option<&MenuLayer>) {
     let Some(parent) = super::ns_view(window) else {
         return;
     };
@@ -89,8 +90,12 @@ pub(crate) fn sync(window: &Window, pages: &mut [WebPage], active: usize, conten
             };
             // 异步测量的适应宽度换算结果（可能是之前某帧发起的）：先落到 zoom，再决定是否要
             // 下发 `setPageZoom` 以及是否需要因宽度变化而重新测量。
-            if let Some(zoom) = FIT_RESULTS.with_borrow_mut(|m| m.remove(&page.id)) {
+            if let Some(zoom) = FIT_RESULTS.with_borrow_mut(|m| m.remove(&page.id)) && page.fit_width {
                 page.zoom = zoom;
+            }
+            // 菜单关闭或切换页签，立即移走原生前景层，将指针事件交还给网页。
+            if !show || menu.is_none() {
+                view.menu = None;
             }
             // SAFETY: 主线程；网页视图由本模块持有。
             unsafe {
@@ -129,6 +134,10 @@ pub(crate) fn sync(window: &Window, pages: &mut [WebPage], active: usize, conten
                             let _: () = msg_send![&*view.web, setHidden: false];
                             view.shown = true;
                         }
+                        if let Some(menu) = menu {
+                            let overlay = view.menu.get_or_insert_with(|| MenuOverlay::new(parent));
+                            overlay.update(menu, flipped, height);
+                        }
                         if page.fit_width {
                             if view.fit_measured_width != Some(rect.w) {
                                 measure_fit_width(&view.web, page.id, page.zoom);
@@ -148,6 +157,77 @@ pub(crate) fn sync(window: &Window, pages: &mut [WebPage], active: usize, conten
             }
         }
     });
+}
+
+/// 与 `WKWebView` 同级的透明前景图，只有菜单可见时才存在。网页在其下照常合成。
+pub(crate) struct MenuLayer {
+    pub image: momark_render::Image,
+    pub rect: Rect,
+    pub opacity: f32,
+}
+
+/// 把右栏「⋯」网页菜单画成透明前景图：挂载在 `WKWebView` 之上，网页画面不被遮住。
+///
+/// 画法由 `view` 层负责（见 [`crate::view::popup_menu::web::native`]）；绘制层只在这里被
+/// 平台宿主调用一次，不反过来被 `app` 逻辑层直接引用，维持 `app` 不依赖 `view` 的边界。
+pub(crate) fn native_overlay(
+    app: &crate::App,
+    renderer: &mut momark_render::Renderer,
+) -> Option<MenuLayer> {
+    crate::view::popup_menu::web::native(app, renderer)
+}
+
+struct MenuOverlay(Retained<AnyObject>);
+
+impl MenuOverlay {
+    fn new(parent: &AnyObject) -> Self {
+        // 菜单模态期间，菜单内、外的点击都交给原有 winit 事件路由，避免点穿到网页。
+        extern "C" fn hit(this: &AnyObject, _: Sel, _: CGPoint) -> *mut AnyObject {
+            // SAFETY: AppKit 在主线程调用；父视图就是创建时传入的 winit 内容视图。
+            unsafe { msg_send![this, superview] }
+        }
+        static CLASS: OnceLock<&'static AnyClass> = OnceLock::new();
+        let class = CLASS.get_or_init(|| {
+            let mut builder = ClassBuilder::new(c"MoMarkWebMenuView", class!(NSImageView)).expect("只注册一次");
+            // SAFETY: 签名与 NSView 的 hitTest: 一致。
+            unsafe { builder.add_method(sel!(hitTest:), hit as extern "C" fn(_, _, _) -> _); }
+            builder.register()
+        });
+        // SAFETY: 主线程创建独立图层，addSubview: 默认置于现有网页上方。
+        unsafe {
+            let overlay: Retained<AnyObject> = msg_send![*class, new];
+            let _: () = msg_send![&*overlay, setWantsLayer: true];
+            let _: () = msg_send![&*overlay, setImageScaling: 1usize]; // NSImageScaleAxesIndependently
+            let _: () = msg_send![parent, addSubview: &*overlay];
+            let window: *mut AnyObject = msg_send![parent, window];
+            if !window.is_null() {
+                let _: Bool = msg_send![window, makeFirstResponder: parent];
+            }
+            Self(overlay)
+        }
+    }
+
+    fn update(&self, menu: &MenuLayer, flipped: bool, height: f64) {
+        let r = menu.rect;
+        let y = if flipped { f64::from(r.y) } else { height - f64::from(r.bottom()) };
+        let bounds = CGRect::new(CGPoint::new(f64::from(r.x),y), CGSize::new(f64::from(r.w),f64::from(r.h)));
+        let icon = super::MenuIcon { image: &menu.image, size: (r.w,r.h) };
+        if let Some(image) = super::dialogs::icon_image(&icon) {
+            // SAFETY: 主线程；NSImageView 持有 image，局部引用在 setImage: 后可释放。
+            unsafe {
+                let _: () = msg_send![&*self.0, setFrame: bounds];
+                let _: () = msg_send![&*self.0, setImage: &*image];
+                let _: () = msg_send![&*self.0, setAlphaValue: f64::from(menu.opacity)];
+            }
+        }
+    }
+}
+
+impl Drop for MenuOverlay {
+    fn drop(&mut self) {
+        // SAFETY: 视图在主线程创建和释放。
+        unsafe { let _: () = msg_send![&*self.0, removeFromSuperview]; }
+    }
 }
 
 /// 销毁全部网页视图（插件关闭时）。
@@ -277,6 +357,7 @@ fn create(parent: &AnyObject) -> Option<View> {
         let _: () = msg_send![parent, addSubview: &*web];
         Some(View {
             web,
+            menu: None,
             _delegate: delegate,
             shown: true,
             mobile: false,

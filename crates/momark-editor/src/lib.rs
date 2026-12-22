@@ -239,6 +239,8 @@ impl Editor {
     ///
     /// 用于恢复会话：切换到该标签时再读取文件。路径规范化后与已打开文档相同时返回已有标签。
     pub fn open_pending(&mut self, path: &Path) -> usize {
+        // 前台是右栏停靠窗格时，新标签开在编辑窗格，不能堆进停靠窗格。
+        self.leave_docked_front();
         let canonical = canonical_path(path);
         if let Some(index) = self
             .documents
@@ -475,6 +477,7 @@ impl Editor {
 
     /// 把新文档作为前台窗格的最后一个标签，沿用窗口的只读状态，返回它的标签序号（从 0 起）。
     fn insert_tab(&mut self, mut document: Document) -> usize {
+        self.leave_docked_front();
         document.set_all_locked(self.all_locked);
         document.claim_view(self.panes.focused);
         let index = self.panes.shown;

@@ -184,11 +184,23 @@ fn draw_content(app: &mut App, frame: &mut Frame<'_>, area: Rect) {
         live_caret,
         live_selection,
     );
-    let selection_color = if app.focus == Focus::Editor && app.window.focused {
-        p.selection
-    } else {
-        p.selected_unfocused
+    // 输入框抢走焦点后，保留标注请求时的选区；编辑已有标注时由焦点环接管。
+    let composing = app
+        .annotations
+        .composer
+        .as_ref()
+        .filter(|_| app.focus == Focus::AnnotationNote);
+    let live_selection = match composing {
+        Some(c) if c.fx.editing.is_some() => None,
+        Some(c) => Some((c.start, c.end)),
+        None => live_selection,
     };
+    let selection_color =
+        if composing.is_some() || (app.focus == Focus::Editor && app.window.focused) {
+            p.selection
+        } else {
+            p.selected_unfocused
+        };
     let focus = app.markdown_focus() && app.focus == crate::app::Focus::Editor;
     let live = app.markdown_live();
     let can_pick_code_lang = live
@@ -239,6 +251,9 @@ fn draw_content(app: &mut App, frame: &mut Frame<'_>, area: Rect) {
         .then(|| (search_bar, search_bar.current_match()));
         let ctx = items::BlockDrawCtx {
             palette: p,
+            annotations: app.annotations.annotation_paint(std::time::Instant::now()),
+            colors: &app.ui_tokens.colors,
+            badge_baseline: crate::view::text::optical_center(app, 9.0),
             laid: &laid,
             md,
             motion: motion.as_ref(),

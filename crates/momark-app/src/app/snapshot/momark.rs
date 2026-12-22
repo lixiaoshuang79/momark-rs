@@ -235,6 +235,104 @@ fn right_panel_toggles_and_the_address_bar_opens_pages() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// 「⋯」网页菜单：布局对齐 1.x 缩放三联热区，菜单停留期间网页画面不被隐藏，缩放/适应宽度/
+/// 复制链接都在菜单内原地反馈、不叠加全局提示条，复制完成后按 1.x 的延迟自动收起。
+#[test]
+fn web_menu_stays_open_for_zoom_fit_and_copy_without_hiding_the_page() {
+    use winit::keyboard::{Key, NamedKey};
+
+    let dir = search_folder("momark-web-menu");
+    let note = dir.join("a.md");
+    std::fs::write(&note, "# 标题\n").unwrap();
+    let mut app = app_with(&note, false);
+    app.run_action(crate::keymap::Action::ToggleRightPanel);
+    app.right_panel.motion = None;
+    app.relayout();
+    app.click_right_panel(PanelHit::Address);
+    app.edit_field(|f| {
+        f.select_all();
+        f.insert("example.com")
+    });
+    app.commit_address();
+    paint(&mut app);
+
+    app.click_right_panel(PanelHit::Menu);
+    assert!(app.popup().is_some_and(|p| p.web), "⋯ 按钮弹出网页专用菜单");
+    paint(&mut app);
+    assert!(
+        app.hits.right_panel_web.is_some(),
+        "菜单打开时网页画面的挂载区域仍然保留，不被隐藏"
+    );
+
+    // 布局：缩放三联热区紧挨着排成一行，菜单右对齐在「⋯」按钮正下方（1.x `.rp-more .rp-pop`）。
+    let rects = app.popup().unwrap().levels[0].row_rects.clone();
+    assert!(rects.len() >= 10, "缩放三联 + 其余 7 行");
+    assert!((rects[0].bottom() - rects[1].bottom()).abs() < 0.5);
+    assert!((rects[1].bottom() - rects[2].bottom()).abs() < 0.5);
+    assert!((rects[0].right() - rects[1].x).abs() < 0.5);
+    assert!((rects[1].right() - rects[2].x).abs() < 0.5);
+    let card = app.popup().unwrap().levels[0].rect;
+    let anchor = app
+        .hits
+        .right_panel
+        .iter()
+        .find(|(_, h)| *h == PanelHit::Menu)
+        .unwrap()
+        .0;
+    assert!((card.right() - anchor.right()).abs() < 0.5, "右对齐在「⋯」按钮下方");
+
+    // 键盘：Home 落到缩放行，→ 在三联热区内移动，Enter 放大——菜单留在原处，没有全局提示条。
+    assert!(app.popup_logical_key(&Key::Named(NamedKey::Home)));
+    assert_eq!(app.popup().unwrap().levels[0].hover, Some(0));
+    assert!(app.popup_logical_key(&Key::Named(NamedKey::ArrowRight)));
+    assert!(app.popup_logical_key(&Key::Named(NamedKey::ArrowRight)));
+    assert_eq!(app.popup().unwrap().levels[0].hover, Some(2), "停在放大键");
+    assert!(app.popup_logical_key(&Key::Named(NamedKey::Enter)));
+    assert!(app.popup().is_some(), "点缩放不关菜单");
+    assert!((app.right_panel.page().unwrap().zoom - 1.1).abs() < 1e-4);
+    assert!(app.status.message.is_none(), "缩放百分比由菜单自身呈现，不叠加提示条");
+
+    // 适应宽度：同样原地切换，不出提示条；手动缩放已关掉它，这里重新开启。
+    assert!(app.popup_logical_key(&Key::Named(NamedKey::ArrowDown)));
+    assert_eq!(app.popup().unwrap().levels[0].hover, Some(3), "跳到适应宽度开关");
+    assert!(app.popup_logical_key(&Key::Named(NamedKey::Enter)));
+    assert!(app.popup().is_some());
+    assert!(app.right_panel.page().unwrap().fit_width);
+    assert!(app.status.message.is_none());
+
+    // 移动端样式是会关闭菜单的开关（同 1.x），只路过不选中；继续走到复制链接。
+    assert!(app.popup_logical_key(&Key::Named(NamedKey::ArrowDown)));
+    assert_eq!(app.popup().unwrap().levels[0].hover, Some(4), "路过移动端样式开关");
+    assert!(app.popup_logical_key(&Key::Named(NamedKey::ArrowDown)));
+    assert_eq!(app.popup().unwrap().levels[0].hover, Some(6), "路过在浏览器中打开");
+    assert!(app.popup_logical_key(&Key::Named(NamedKey::ArrowDown)));
+    assert_eq!(app.popup().unwrap().levels[0].hover, Some(7), "停在复制链接");
+    assert!(matches!(
+        app.popup().unwrap().levels[0].rows[7],
+        crate::app::input::context_menu::PopupRow::Item { .. }
+    ));
+
+    app.popup_logical_key(&Key::Named(NamedKey::Enter));
+    assert_eq!(app.clipboard_text().as_deref(), Some("https://example.com"));
+    assert!(app.popup().is_some(), "复制后菜单原地保留勾选反馈，不收起");
+    assert!(
+        app.popup().unwrap().copied_until.is_some(),
+        "勾选态有到期时刻，而不是弹一条全局 toast"
+    );
+    assert!(app.status.message.is_none(), "复制反馈画在菜单里，不叠加提示条");
+
+    // 到期后随动画帧自动收起，不需要用户再点一下。
+    if let Some(menu) = &mut app.overlays.context_menu
+        && let Some(popup) = &mut menu.popup
+    {
+        popup.copied_until = Some(web_time::Instant::now());
+    }
+    app.settle_animations();
+    assert!(app.popup().is_none(), "复制反馈到期后菜单自动收起");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn annotating_a_deeply_nested_document_does_not_crash() {
     // 与 Momark 的极深嵌套用例同量级：标注引擎的解析在大栈线程里运行。
@@ -447,7 +545,7 @@ fn doc_tab_opens_a_recent_file_in_a_right_split() {
     assert!(app.editor.panes.is_split());
     let opened = app.editor.active().unwrap().path.clone().unwrap();
     assert!(opened.ends_with("right-panel-doc/README.md"), "{opened:?}");
-    assert!(!app.right_panel.open);
+    assert!(app.right_panel.open, "右栏保持展开，单栏承载分屏文档");
 
     app.click_right_panel(PanelHit::DocUnsplit);
     assert!(!app.editor.panes.is_split());
@@ -857,3 +955,173 @@ fn copied_text_drawer_opens_scrolls_and_closes() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn annotation_badges_follow_document_order_across_formats_and_paragraphs() {
+    use momark_richtext::{DecorationKind, MarkStyle};
+    let dir = search_folder("momark-body-badges");
+    let note = dir.join("正文.md");
+    let text = format!(
+        "# 序号\n\n**首字**以及{}\n\n下一段文字。\n\n最后一条。\n",
+        "换行文字".repeat(20)
+    );
+    std::fs::write(&note, &text).unwrap();
+    let mut app = app_with(&note, false);
+    app.annotations.use_store_dir(&dir.join("store"));
+    app.config.ui_animations = Some(false);
+    app.ui_tokens.is_momark = true;
+    app.set_preview_mode(PreviewMode::Preview);
+    super::preview::settle(&mut app);
+    let revision = app.editor.active().unwrap().revision;
+    // 倒序标注。第一条从隐藏的加粗分隔符开始，跨格式、折行和段落。
+    for (start, end) in [("最后", "一条"), ("**首字", "文字。")] {
+        let from = text[..text.find(start).unwrap()].chars().count();
+        let to = text[..text.find(end).unwrap()].chars().count();
+        app.editor.active_mut().unwrap().selection = momark_core::Selection::new(from, to);
+        app.start_annotation();
+        app.save_annotation_card(Some(0));
+        assert!(app.editor.active().unwrap().selection.is_empty());
+        super::preview::settle(&mut app);
+    }
+    assert_eq!(app.editor.active().unwrap().revision, revision);
+    let list = app.annotations.current();
+    assert_eq!(list.len(), 2);
+    let marks = app
+        .annotations
+        .deco_ids
+        .iter()
+        .map(|id| {
+            let dec = app.preview.markdown.session.decorations.get(*id).unwrap();
+            let DecorationKind::Mark {
+                style:
+                    MarkStyle::Annotation {
+                        index,
+                        first,
+                        copied,
+                    },
+            } = dec.kind
+            else {
+                panic!("缺少标注")
+            };
+            (index, first, copied)
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        marks,
+        [(1, true, false), (1, false, false), (2, true, false)]
+    );
+    let rects = &app.hits.annotation_marks;
+    assert!(rects.len() > 4, "应跨格式、折行、跨段：{rects:?}");
+    let pixel = |app: &App, x: f32, y: f32| {
+        let img = app.frame.renderer.as_ref().unwrap().image().unwrap();
+        img.pixels[(y * SCALE) as usize * img.width as usize + (x * SCALE) as usize]
+    };
+    // 角标在左上角向外延伸 6px，只取数字上方的实色部分。
+    let badge = |app: &App, r: Rect| pixel(app, r.x, r.y - 4.5);
+    let first = rects[0];
+    let solid = badge(&app, first);
+    assert_ne!(solid, pixel(&app, first.x - 10., first.y - 4.5));
+    assert_eq!(solid, badge(&app, *rects.last().unwrap()));
+    for &r in &rects[1..rects.len() - 1] {
+        assert_ne!(solid, badge(&app, r), "重复角标：{r:?}");
+    }
+    let from = text[..text.find("首字").unwrap()].chars().count();
+    app.editor.active_mut().unwrap().selection = momark_core::Selection::new(from, from + 2);
+    app.start_annotation();
+    // 同 1.x rangesContainSelection：只选首段可以另建一条；编辑时选区须覆盖原首尾段。
+    assert!(
+        app.annotations
+            .composer
+            .as_ref()
+            .unwrap()
+            .fx
+            .editing
+            .is_none()
+    );
+    app.cancel_annotation();
+    let to = text[..text.find("下一段").unwrap()].chars().count() + 2;
+    app.editor.active_mut().unwrap().selection = momark_core::Selection::new(from, to);
+    app.start_annotation();
+    assert_eq!(
+        app.annotations
+            .composer
+            .as_ref()
+            .unwrap()
+            .fx
+            .editing
+            .as_ref(),
+        Some(&list[0].id)
+    );
+    assert_eq!(
+        app.annotations
+            .annotation_paint(std::time::Instant::now())
+            .active,
+        Some(1)
+    );
+    app.save_annotation_card(Some(1));
+    paint(&mut app);
+    assert_eq!(app.annotations.current().len(), 2, "编辑不会重复新增");
+    let bg = pixel(&app, first.x + 3., first.bottom() - 2.);
+    app.on_mouse_move(first.x + 3., first.y + 5.);
+    paint(&mut app);
+    assert_ne!(
+        bg,
+        pixel(&app, first.x + 3., first.bottom() - 2.),
+        "悬停时底色变深"
+    );
+    app.reveal_annotation(&list[0].id);
+    paint(&mut app);
+    let fx = app.annotations.annotation_paint(std::time::Instant::now());
+    assert_eq!(fx.active, Some(1));
+    assert_eq!(fx.pulse, None, "关闭动态效果仍显示焦点环");
+    app.copy_pending_annotations();
+    app.reveal_history_annotation(&list[0].id);
+    paint(&mut app);
+    assert!(app.hits.annotation_marks.is_empty());
+    assert!(
+        !app.annotations
+            .annotation_paint(std::time::Instant::now())
+            .flash
+            .is_empty()
+    );
+    app.restore_annotation(&list[0].id);
+    paint(&mut app);
+    assert_ne!(solid, badge(&app, app.hits.annotation_marks[0]));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn folder_filter_pills_have_clear_ends_and_the_panel_casts_a_soft_shadow() {
+    use crate::app::workspace::folder_drawer::DrawerHit;
+    let dir = search_folder("momark-panel-edges");
+    let note = dir.join("note.md");
+    std::fs::write(&note, DOC).unwrap();
+    for dark in [false, true] {
+        let mut app = app_with(&note, dark);
+        app.config.ui_animations = Some(false);
+        app.ui_tokens.is_momark = true;
+        let pixel = |app: &App, x: f32, y: f32| {
+            let image = app.frame.renderer.as_ref().unwrap().image().unwrap();
+            image.pixels[(y * SCALE) as usize * image.width as usize + (x * SCALE) as usize]
+        };
+        app.open_folder_drawer();
+        for md in [true, false] {
+            app.panels.folder_drawer.markdown_only = md;
+            paint(&mut app);
+            let off = if md { DrawerHit::ChipAll } else { DrawerHit::ChipMarkdown };
+            let &(chip, _) = app.panels.folder_drawer.hits.iter().find(|(_, h)| *h == off).unwrap();
+            let y = chip.y + chip.h / 2.;
+            let base = pixel(&app, chip.x - 2., y);
+            for x in [chip.x + 3., chip.right() - 3.] {
+                assert_eq!(pixel(&app, x, y), base, "未选中胶囊两端应透出卡片底色");
+            }
+        }
+        app.close_folder_drawer();
+        app.show_right_panel_tab(PanelTab::Web);
+        paint(&mut app);
+        let r = app.layout.right_panel_visible;
+        let y = r.y + r.h * 0.5;
+        assert_ne!(pixel(&app, r.x - 2., y), pixel(&app, r.x - 20., y));
+        assert_ne!(pixel(&app, r.x, y), pixel(&app, r.x + 2., y));
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}

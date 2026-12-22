@@ -121,7 +121,7 @@ impl SettingsPage {
                     ),
                     group(
                         t!("settings-section-diagnostics"),
-                        vec![Setting::Version, Setting::ReleaseNotes],
+                        vec![Setting::Version],
                     ),
                     group(
                         t!("settings-section-resources"),

@@ -656,11 +656,11 @@ impl MenuCommand {
             MenuCommand::WebZoomIn => "放大",
             MenuCommand::WebZoomOut => "缩小",
             MenuCommand::WebZoomReset => "实际大小",
-            MenuCommand::WebFitWidth => "适应宽度",
+            MenuCommand::WebFitWidth => "适应面板宽度",
             MenuCommand::WebMobileMode => "移动端样式",
             MenuCommand::WebOpenExternal => "在浏览器中打开",
             MenuCommand::WebCopyLink => "复制链接",
-            MenuCommand::WebClosePage => "关闭此页",
+            MenuCommand::WebClosePage => "关闭此网页",
             #[cfg(not(target_arch = "wasm32"))]
             MenuCommand::RevealTheme => t!("settings-theme-reveal"),
             #[cfg(not(target_arch = "wasm32"))]

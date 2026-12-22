@@ -111,8 +111,6 @@ pub enum Request {
     },
     /// Open or raise the app-wide settings window, optionally on a specific page.
     OpenSettings(WindowKey, Option<SettingsPage>),
-    /// Open release notes in a document window rather than a preferences tab.
-    SettingsReleaseNotes,
     /// Open a workspace settings file in the editor window that opened Settings.
     SettingsOpenFile(PathBuf),
     /// 启动时为上次开着的目录新建窗口：用该目录记下的大小和位置，不相对当前窗口错开。
@@ -769,12 +767,6 @@ impl Momark {
                             continue;
                         }
                         self.open_or_raise_settings(event_loop, from, page, None);
-                    }
-                    Request::SettingsReleaseNotes => {
-                        if let Some(app) = self.settings_document() {
-                            app.raise();
-                            app.open_release_notes(crate::release_notes::Scope::All);
-                        }
                     }
                     Request::SettingsOpenFile(path) => {
                         if let Some(app) = self.settings_document() {

@@ -38,6 +38,10 @@ pub struct Hits {
     pub(crate) document_title: Rect,
     /// 标题栏文件名右侧「在访达中显示」按钮的命中区域。
     pub(crate) title_reveal: Rect,
+    /// 标题栏分屏标题中间的竖线（悬停变 ⇄，点击交换左右）的命中区域。
+    pub(crate) split_swap: Rect,
+    /// 标题栏分屏右侧文档名后的关闭按钮命中区域。
+    pub(crate) split_close: Rect,
     /// 标题栏右侧字数统计按钮的命中区域。
     pub(crate) title_word_count: Rect,
     pub(crate) focus_mode: Rect,
@@ -122,6 +126,8 @@ pub struct Hits {
     pub(crate) footnote_tool: Option<(Rect, Rect)>,
     /// 上一帧绘制的标注卡片：卡片与各部分。
     pub(crate) annotation_card: Option<(Rect, Vec<(Rect, crate::app::AnnCardPart)>)>,
+    /// 可见的正文标注片段，只判断悬停，不拦截选字。
+    pub(crate) annotation_marks: Vec<Rect>,
     /// 常用语设置弹窗：卡片与各部分。
     pub(crate) phrase_sheet: Option<(Rect, Vec<(Rect, crate::app::annotations::PhrasePart)>)>,
     pub(crate) table_picker: Option<(
@@ -198,6 +204,8 @@ impl Hits {
             workspace_history,
             document_title,
             title_reveal,
+            split_swap,
+            split_close,
             title_word_count,
             focus_mode,
             tree_tools,
@@ -231,6 +239,7 @@ impl Hits {
             emoji_picker,
             footnote_tool,
             annotation_card,
+            annotation_marks,
             phrase_sheet,
             suggest_token,
             suggest,
@@ -250,6 +259,7 @@ impl Hits {
         *emoji_picker = None;
         *footnote_tool = None;
         *annotation_card = None;
+        annotation_marks.clear();
         *phrase_sheet = None;
         *suggest_token = None;
         *selection_card = None;
@@ -267,6 +277,8 @@ impl Hits {
         *workspace_history = Default::default();
         *document_title = Rect::default();
         *title_reveal = Rect::default();
+        *split_swap = Rect::default();
+        *split_close = Rect::default();
         *title_word_count = Rect::default();
         *focus_mode = Rect::default();
         tree_tools.clear();

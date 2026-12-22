@@ -27,6 +27,35 @@ pub(crate) const SUGGEST_ROWS: usize = 8;
 pub(crate) const SUGGEST_VISIBLE: usize = 10;
 /// 往光标前看多少个字找 `](`：地址写在一行里，很长的一行不必整行读出。
 const LOOK_BACK: usize = 512;
+/// 墨记主题 `/` 快速插入列表的排版尺寸（逻辑像素）：分组标题高、条目高、底部留白和最大高度。
+pub(crate) const QUICK_TITLE_H: f32 = 13.0 * 1.2 + 20.0;
+pub(crate) const QUICK_ITEM_H: f32 = 34.0;
+pub(crate) const QUICK_BOTTOM_PAD: f32 = 20.0;
+pub(crate) const QUICK_MAX_H: f32 = 260.0;
+
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum QuickRow {
+    Title(u8),
+    Item(usize),
+}
+
+/// 每行相对内容顶部的位置和类型，以及含底部留白的内容总高度。
+pub(crate) fn quick_insert_layout(commands: &[super::slash::Slash]) -> (Vec<(f32, QuickRow)>, f32) {
+    let mut entries = Vec::with_capacity(commands.len() + super::slash::MOMARK_GROUPS.len());
+    let mut y = 0.0;
+    let mut group = None;
+    for (i, command) in commands.iter().enumerate() {
+        let g = command.momark_group();
+        if group != Some(g) {
+            entries.push((y, QuickRow::Title(g)));
+            y += QUICK_TITLE_H;
+            group = Some(g);
+        }
+        entries.push((y, QuickRow::Item(i)));
+        y += QUICK_ITEM_H;
+    }
+    (entries, y + QUICK_BOTTOM_PAD)
+}
 
 /// 列出的一项。
 #[derive(Debug, Clone, PartialEq)]
@@ -102,6 +131,7 @@ impl Suggest {
         self.dismissed = None;
         self.seen = None;
         self.first = 0;
+        self.momark_scroll = 0.0;
         self.wheel = 0.0;
     }
 }
@@ -116,6 +146,9 @@ impl App {
         suggest.seen = self.editor.active().map(|doc| (doc.id, doc.revision));
         suggest.anchor = None;
         suggest.token = None;
+        suggest.first = 0;
+        suggest.momark_scroll = 0.0;
+        suggest.wheel = 0.0;
         self.hits.suggest_card = None;
         self.hits.suggest_token = None;
         if matches!(md.session.overlays.active, ActiveOverlay::Trigger(_)) {
@@ -254,6 +287,7 @@ impl App {
         if !same {
             (suggest.at, suggest.anchor, suggest.selected, suggest.basis) =
                 (Some((id, start, kind)), None, 0, None);
+            (suggest.first, suggest.momark_scroll, suggest.wheel) = (0, 0.0, 0.0);
             if matches!(kind, Kind::Link(Target::File | Target::Image)) {
                 self.prepare_index();
             } else if matches!(kind, Kind::WikiLink(WikiTarget::Note)) {
@@ -323,6 +357,8 @@ impl App {
         suggest.selected = selected.min(hits.len().saturating_sub(1));
         if refiltered {
             suggest.first = 0;
+            suggest.momark_scroll = 0.0;
+            suggest.wheel = 0.0;
         }
         (suggest.hits, suggest.basis) = (hits, Some(basis));
         let md = &mut self.preview.markdown;
@@ -556,6 +592,8 @@ impl App {
         suggest.hits = hits;
         suggest.selected = selected;
         suggest.first = 0;
+        suggest.momark_scroll = 0.0;
+        suggest.wheel = 0.0;
         self.request_redraw();
     }
 
@@ -623,6 +661,8 @@ impl App {
         suggest.hits = hits;
         suggest.selected = selected;
         suggest.first = first;
+        suggest.momark_scroll = 0.0;
+        suggest.wheel = 0.0;
         self.request_redraw();
     }
 
@@ -715,6 +755,49 @@ impl App {
         ))
     }
 
+    /// 返回墨记主题 `/` 快速插入列表正在显示的命令；不是快速插入列表时返回 `None`。
+    pub(crate) fn quick_insert_commands(&self) -> Option<Vec<super::slash::Slash>> {
+        if !self.ui_tokens.is_momark {
+            return None;
+        }
+        let suggest = &self.preview.markdown.suggest;
+        suggest.at.as_ref()?;
+        let mut commands = Vec::with_capacity(suggest.hits.len());
+        for hit in &suggest.hits {
+            match hit {
+                Hit::Command(command) => commands.push(*command),
+                _ => return None,
+            }
+        }
+        (!commands.is_empty()).then_some(commands)
+    }
+
+    /// 让快速插入列表的选中项滚入可见范围（键盘换选中项后调用）。
+    ///
+    /// 组里第一项连同组标题一起露出；其余项上方留出吸顶分组标题的高度；下方留出列表底部留白。
+    fn quick_insert_follow_selected(&mut self, commands: &[super::slash::Slash]) {
+        let (entries, content) = quick_insert_layout(commands);
+        let view_h = self
+            .hits
+            .suggest_card
+            .map_or_else(|| content.min(QUICK_MAX_H), |card| card.h);
+        let max_scroll = (content - view_h).max(0.0);
+        let suggest = &mut self.preview.markdown.suggest;
+        let selected = suggest.selected.min(commands.len() - 1);
+        let sel_y = entries
+            .iter()
+            .find(|(_, row)| *row == QuickRow::Item(selected))
+            .map_or(0.0, |(y, _)| *y);
+        let mut scroll = suggest.momark_scroll.clamp(0.0, max_scroll);
+        // 当前分组标题与吸顶标题等高，统一在选中项上方留出一行标题。
+        scroll = scroll.min((sel_y - QUICK_TITLE_H).max(0.0));
+        let bottom = QUICK_BOTTOM_PAD.min(view_h / 4.0);
+        if sel_y + QUICK_ITEM_H > scroll + view_h - bottom {
+            scroll = sel_y + QUICK_ITEM_H - view_h + bottom;
+        }
+        suggest.momark_scroll = scroll.clamp(0.0, max_scroll);
+    }
+
     /// 列表画出来了时处理不带修饰键的 ↑↓（换选中的一项）、回车和 Tab（写入）、Esc（关掉），
     /// 返回是否处理了这个键。
     ///
@@ -730,6 +813,7 @@ impl App {
         let Some(doc) = self.editor.active() else {
             return false;
         };
+        let quick = self.quick_insert_commands();
         let md = &mut self.preview.markdown;
         let Some(token) = md.suggest.token else {
             return false;
@@ -756,6 +840,10 @@ impl App {
         if n == 0 {
             return false;
         }
+        let navigated = matches!(
+            key,
+            LiveKey::ArrowDown | LiveKey::ArrowUp | LiveKey::PageDown | LiveKey::PageUp
+        );
         match key {
             LiveKey::ArrowDown | LiveKey::ArrowUp | LiveKey::PageDown | LiveKey::PageUp => {
                 suggest.selected = match key {
@@ -764,12 +852,15 @@ impl App {
                     LiveKey::PageDown => (suggest.selected + SUGGEST_VISIBLE).min(n - 1),
                     _ => suggest.selected.saturating_sub(SUGGEST_VISIBLE),
                 };
-                // 选中项移出可见范围时滚动列表。
-                let (selected, shown) = (suggest.selected, SUGGEST_VISIBLE.min(n));
-                suggest.first = suggest
-                    .first
-                    .min(selected)
-                    .max((selected + 1).saturating_sub(shown));
+                suggest.wheel = 0.0;
+                if quick.is_none() {
+                    // 选中项移出可见范围时滚动列表。
+                    let (selected, shown) = (suggest.selected, SUGGEST_VISIBLE.min(n));
+                    suggest.first = suggest
+                        .first
+                        .min(selected)
+                        .max((selected + 1).saturating_sub(shown));
+                }
             }
             LiveKey::Enter | LiveKey::Tab => {
                 let selected = suggest.selected;
@@ -777,6 +868,9 @@ impl App {
             }
             LiveKey::Escape => self.clear_markdown_trigger(),
             _ => return false,
+        }
+        if navigated && let Some(commands) = quick {
+            self.quick_insert_follow_selected(&commands);
         }
         // 关掉以后到下一次绘制之前，画过的列表不再接管按键。
         if self.preview.markdown.suggest.at.is_none() {
@@ -786,17 +880,26 @@ impl App {
         true
     }
 
-    /// 鼠标 `(x, y)` 在列表上、项数多于可见行数时按滚轮位移 `dy` 滚动列表，返回是否已处理。
+    /// 鼠标 `(x, y)` 在列表上时按滚轮位移 `dy` 滚动列表，返回是否已处理。
+    ///
+    /// 墨记主题的快速插入列表按像素连续滚动，触控板的小增量也累计生效；其他列表按整行滚动。
     pub(in crate::app) fn scroll_suggest(&mut self, (x, y): (f32, f32), dy: f32) -> bool {
-        let over = self
-            .hits
-            .suggest_card
-            .is_some_and(|card| card.contains(x, y));
+        let Some(card) = self.hits.suggest_card.filter(|card| card.contains(x, y)) else {
+            return false;
+        };
+        if let Some(commands) = self.quick_insert_commands() {
+            let (_, content) = quick_insert_layout(&commands);
+            let max_scroll = (content - card.h).max(0.0);
+            let suggest = &mut self.preview.markdown.suggest;
+            let next = (suggest.momark_scroll - dy).clamp(0.0, max_scroll);
+            if next != suggest.momark_scroll {
+                suggest.momark_scroll = next;
+                self.request_redraw();
+            }
+            return true;
+        }
         let suggest = &mut self.preview.markdown.suggest;
         let n = suggest.hits.len();
-        if !over {
-            return false;
-        }
         if n <= SUGGEST_VISIBLE {
             return true;
         }
@@ -809,11 +912,25 @@ impl App {
         else {
             return true;
         };
+        let max_first = n - SUGGEST_VISIBLE;
+        let current = suggest.first.min(max_first);
         suggest.wheel -= dy;
         let steps = (suggest.wheel / row).trunc();
-        suggest.wheel -= steps * row;
-        let first = suggest.first as isize + steps as isize;
-        suggest.first = first.clamp(0, (n - SUGGEST_VISIBLE) as isize) as usize;
+        let target = (current as isize + steps as isize).clamp(0, max_first as isize) as usize;
+        if target == current {
+            // 已在滚动边界：向外的滚动量丢弃，反向滚动立即生效。
+            let outward = (current == 0 && suggest.wheel < 0.0)
+                || (current == max_first && suggest.wheel > 0.0);
+            if steps != 0.0 || outward {
+                suggest.wheel = 0.0;
+            }
+        } else {
+            suggest.wheel -= steps * row;
+            if target == 0 || target == max_first {
+                suggest.wheel = 0.0;
+            }
+        }
+        suggest.first = target;
         self.request_redraw();
         true
     }

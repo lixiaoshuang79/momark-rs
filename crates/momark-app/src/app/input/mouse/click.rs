@@ -461,6 +461,8 @@ impl App {
                     self.reveal_in_file_manager(&path);
                 }
             }
+            Target::TitleSwap => self.swap_split_docs(),
+            Target::TitleClose => self.close_right_doc(),
             Target::TitleWordCount => {
                 self.status.word_count_mode = self.status.word_count_mode.next();
                 self.request_redraw();

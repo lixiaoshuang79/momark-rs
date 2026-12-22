@@ -84,7 +84,7 @@ pub(super) fn draw_mark_overlay(
 ) {
     use momark_richtext::MarkStyle;
     match style {
-        MarkStyle::Background(_) | MarkStyle::Dimmed(_) => {}
+        MarkStyle::Background(_) | MarkStyle::Dimmed(_) | MarkStyle::Annotation { .. } => {}
         MarkStyle::SolidUnderline(color) => {
             frame.rect_clipped(
                 Rect::new(r.x, (r.bottom() - 1.5).round(), r.w, 1.5),
@@ -259,7 +259,7 @@ pub(super) fn draw_decoration_gaps(
         let DecorationKind::Mark { style } = dec.kind else {
             continue;
         };
-        if matches!(style, MarkStyle::Dimmed(_)) {
+        if matches!(style, MarkStyle::Dimmed(_) | MarkStyle::Annotation { .. }) {
             continue;
         }
         for rect in laid.blank_selection_rects(dec.range.start.0, dec.range.end.0) {
@@ -521,4 +521,97 @@ pub(super) fn draw_empty_search_matches(
             frame.rect_clipped(Rect::new(left + x, top + y, 2.0, h), color, 1.0, area);
         }
     }
+}
+
+/// `**首字**` 等标记在预览里不可见。起点落在隐藏语法中时，把角标交给紧随其后的
+/// 第一段文字；检查该块的排版数据，而不是仅看视口，避免滚动后在续行重复画角标。
+pub(super) fn starts_mark(
+    laid: &Laid,
+    block: usize,
+    item: usize,
+    base: usize,
+    span_start: usize,
+    start: usize,
+) -> bool {
+    if start >= span_start {
+        return true;
+    }
+    if start < base {
+        return false;
+    }
+    let Some(block) = laid.block_at(block) else {
+        return false;
+    };
+    !block.items()[..item].iter().rev().any(|it| {
+        matches!(it, Item::Text { span: Some(s), text, .. }
+            if !s.advances.is_empty() && s.source_of(text, s.advances.len()).is_some_and(|end| base + end > start))
+    })
+}
+
+pub(super) fn draw_annotation(
+    frame: &mut Frame<'_>,
+    ctx: &items::BlockDrawCtx<'_>,
+    r: Rect,
+    clip: Rect,
+    index: usize,
+    copied: bool,
+    hover: bool,
+) {
+    let c = ctx.colors;
+    let fx = &ctx.annotations;
+    if fx.active == Some(index) {
+        let bg = fx
+            .pulse
+            .map_or(Color::hex(0x2daadb).alpha(0.45), |a| c.accent.alpha(a));
+        frame.rect_clipped(r, bg, 2., clip);
+        let outline = icons::rounded_outline(r.x - 0.75, r.y - 0.75, r.w + 1.5, r.h + 1.5, 2.75);
+        frame.stroke(&outline, 1.5, c.accent.alpha(0.7), clip);
+        return;
+    }
+    let (bg, line) = if copied {
+        (c.hover, c.line_strong)
+    } else {
+        let alpha = fx
+            .relay
+            .filter(|(i, _)| *i == index)
+            .map_or(if hover { 0.20 } else { 0.14 }, |(_, a)| a);
+        (c.accent.alpha(alpha), c.accent.alpha(0.42))
+    };
+    frame.rect_clipped(r, bg, 2., clip);
+    frame.rect_clipped(Rect::new(r.x, r.bottom() - 1., r.w, 1.), line, 0., clip);
+}
+
+pub(super) fn draw_badge(
+    frame: &mut Frame<'_>,
+    ctx: &items::BlockDrawCtx<'_>,
+    r: Rect,
+    clip: Rect,
+    index: usize,
+    copied: bool,
+) {
+    let c = ctx.colors;
+    let (bg, fg) = if copied {
+        (c.accent.alpha(0.18), c.accent)
+    } else {
+        (c.accent, c.accent_on)
+    };
+    let label = index.to_string();
+    let weight = momark_render::Faux {
+        bold: false,
+        italic: false,
+        weight: Some(600),
+    };
+    let w = frame.measure_faux(FontKind::Mono, weight, 9., &label);
+    let dot = Rect::new(r.x - 6., r.y - 6., (w + 4.).max(12.), 12.);
+    frame.rect_clipped(dot, bg, 6., clip);
+    frame.text_faux(
+        FontKind::Mono,
+        weight,
+        9.,
+        dot.x + (dot.w - w) * 0.5,
+        (r.y + ctx.badge_baseline).round(),
+        &label,
+        fg,
+        clip,
+    );
 }

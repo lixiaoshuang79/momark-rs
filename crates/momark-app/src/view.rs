@@ -39,7 +39,7 @@ mod overlays;
 #[cfg_attr(not(feature = "experimental-modules"), allow(unused_imports))]
 pub(crate) use overlays::NOTICE_TEXT_X;
 mod phrase_sheet;
-mod popup_menu;
+pub(crate) mod popup_menu;
 mod posed;
 pub(crate) mod preview;
 mod primitives;
@@ -119,6 +119,10 @@ pub(crate) fn base(app: &App) -> [(Rect, Color); 3] {
 /// 绘制一个窗格：标签栏和编辑区，以及分栏预览、合并的两侧等随标签变化的部分。`front` 为假
 /// 时是前台以外的窗格：合并的冲突只由前台窗格折叠、展开。
 fn draw_pane(app: &mut App, frame: &mut Frame<'_>, _front: bool) {
+    // 右栏文档分屏的停靠窗格由右栏自己画（见 `view::right_panel::draw_doc`）。
+    if app.editor.panes.docked() == Some(app.editor.panes.focused) {
+        return;
+    }
     draw_top_bar(app, frame);
     match draw_editor(app, frame) {
         editor::PaneView::Drawn => {}
@@ -130,6 +134,18 @@ fn draw_pane(app: &mut App, frame: &mut Frame<'_>, _front: bool) {
     if app.panes.card.is_some() {
         draw_pane_top_border(app, frame);
     }
+    preview::markdown::draw_diagram_view(app, frame);
+}
+
+/// 绘制右栏停靠文档的编辑区（没有标签栏；当前布局已换成停靠窗格的位置）。
+pub(in crate::view) fn draw_docked_pane(app: &mut App, frame: &mut Frame<'_>) {
+    match draw_editor(app, frame) {
+        editor::PaneView::Drawn => {}
+        editor::PaneView::Library => workspace::library::draw(app, frame),
+        editor::PaneView::Start => workspace::start::draw(app, frame),
+        editor::PaneView::Diff(index) => diff::draw_diff(app, frame, index),
+    }
+    editor::draw_split(app, frame);
     preview::markdown::draw_diagram_view(app, frame);
 }
 

@@ -111,7 +111,6 @@ impl Setting {
             Setting::Repository => "GitHub",
             Setting::License => t!("settings-license"),
             Setting::Updates => t!("settings-updates"),
-            Setting::ReleaseNotes => t!("settings-release-notes"),
             Setting::TerminalShell => t!("settings-terminal-shell"),
             Setting::TerminalPosition => t!("settings-terminal-position"),
             Setting::TerminalTabPosition => t!("settings-terminal-tab-position"),
@@ -332,8 +331,7 @@ impl Setting {
             | Setting::ExportMarkdownFrontMatter => SettingControl::Choice,
             Setting::KeySearch => SettingControl::Search,
             Setting::Version => SettingControl::CopyValue,
-            Setting::ReleaseNotes
-            | Setting::Website
+            Setting::Website
             | Setting::Repository
             | Setting::License
             | Setting::AgentInstallGuide => SettingControl::Link,

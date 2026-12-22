@@ -1,7 +1,5 @@
 //! 「关于」页的几何与内容：产品信息、版本号与各链接。
 
-use momark_i18n::t;
-
 use super::Setting;
 use crate::layout::SETTINGS_GLYPH_PAD;
 use momark_render::Rect;
@@ -15,12 +13,10 @@ pub const PRODUCT_NAME: &str = "墨记";
 
 /// 返回「关于」页中链接的显示名（如「lixiaoshuang79/momark-rs」）；不是链接时返回 `None`。
 ///
-/// 官网、仓库和许可证取自 `Cargo.toml` 的 `homepage`、`repository` 和 `license`；更新日志在
-/// 应用内打开，显示「查看」。
+/// 官网、仓库和许可证取自 `Cargo.toml` 的 `homepage`、`repository` 和 `license`。
 pub fn about_value(setting: Setting) -> Option<String> {
     let text = match setting {
         Setting::Version => return Some(version_label()),
-        Setting::ReleaseNotes => return Some(t!("settings-release-notes-view").to_owned()),
         Setting::AgentInstallGuide => return Some("docs/AGENT_INSTALL.md".to_owned()),
         Setting::Website => env!("CARGO_PKG_HOMEPAGE"),
         Setting::Repository => env!("CARGO_PKG_REPOSITORY"),

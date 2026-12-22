@@ -395,8 +395,6 @@ pub enum Setting {
     Version,
     /// 「通用」页的更新状态和「检查更新」按钮。
     Updates,
-    /// 「通用」页的「更新日志」：在阅读标签中打开，列出各版的更改。
-    ReleaseNotes,
     /// 「通用」页的官网链接。
     Website,
     /// 「通用」页的源代码仓库（GitHub）链接。

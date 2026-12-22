@@ -70,6 +70,8 @@ impl App {
             nav.tree_menu,
             self.hits.document_title,
             self.hits.title_reveal,
+            self.hits.split_swap,
+            self.hits.split_close,
             self.hits.title_word_count,
             self.hits.focus_mode,
             self.tabs.new_tab,

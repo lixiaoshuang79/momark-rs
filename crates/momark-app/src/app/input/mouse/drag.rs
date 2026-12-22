@@ -73,6 +73,15 @@ impl App {
             .layout
             .top_bar
             .contains(self.pointer.mouse.0, self.pointer.mouse.1);
+        let (px, py) = self.pointer.mouse;
+        if self
+            .hits
+            .annotation_marks
+            .iter()
+            .any(|r| r.contains(px, py) != r.contains(x, y))
+        {
+            self.request_redraw();
+        }
         self.pointer.mouse = (x, y);
         if self.markdown_focus() && (y <= top_end + 12.0) != prev_top {
             self.request_redraw();

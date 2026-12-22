@@ -36,6 +36,8 @@ impl App {
             }
             return;
         }
+        // 右栏收起或切离「文档」档时，停靠窗格不再显示，前台退回编辑窗格。
+        self.release_docked_focus_for_layout();
         self.note_terminal_tab_position();
         // 面板打开以后换了标签（⌘W、切换标签、后退前进、新建文件）：面板里的符号、书签、用法
         // 都属于原来的文档，回车会在新标签里跳到错误的位置，所以关掉。`close_picker` 会再次

@@ -1,6 +1,7 @@
 //! 设置浮层与字号缩放的测试：模态行为、键盘遍历、鼠标命中、字体名校验、滚动、拖动、动画。
 
 mod appearance;
+mod release_notes;
 mod search;
 mod shortcuts;
 mod startup;
@@ -1031,19 +1032,6 @@ fn line_numbers_and_the_status_bar_can_be_hidden() {
     assert!(!app.hits.status.is_empty());
 
     std::fs::remove_dir_all(&dir).unwrap();
-}
-
-/// 「关于」页的「更新日志」一行与是否支持应用内更新无关，点击后关闭设置。
-#[test]
-fn general_settings_opens_the_release_notes() {
-    let mut app = blank_app(false);
-    app.open_settings();
-    app.settings_show_page(SettingsPage::General);
-    paint(&mut app);
-    assert!(!app.updates_supported());
-    app.settings_open_result(Setting::ReleaseNotes);
-    click_part(&mut app, SettingsPart::Link(Setting::ReleaseNotes));
-    assert!(!app.settings.open);
 }
 
 #[cfg(feature = "experimental-modules")]
