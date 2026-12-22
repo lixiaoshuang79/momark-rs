@@ -286,6 +286,10 @@ fn measure(
             PopupRow::Submenu { label, .. } => {
                 frame.measure(FontKind::Ui, size, &label.title) + KEY_GAP
             }
+            PopupRow::Switch { label, .. } => {
+                // 右侧迷你开关宽度 24px，与命令行的快捷键文字一样用 `KEY_GAP` 隔开。
+                frame.measure(FontKind::Ui, size, &label.title) + KEY_GAP + 24.0
+            }
             PopupRow::Entry { name, dir, .. } => {
                 let arrow = if *dir { KEY_GAP } else { 0.0 };
                 frame.measure(FontKind::Ui, size, name) + arrow
@@ -325,6 +329,7 @@ fn icon_column(rows: &[PopupRow]) -> f32 {
         matches!(
             row,
             PopupRow::Item { icon: Some(_), .. }
+                | PopupRow::Switch { icon: Some(_), .. }
                 | PopupRow::Submenu { icon: Some(_), .. }
                 | PopupRow::Entry { .. }
         )
@@ -382,7 +387,7 @@ fn draw_level(
         .build(|i| {
             let row = &level.rows[i];
             let row_h = level.row_rects[i].h;
-            let (title, detail, subtitle, icon, checked, enabled, destructive, key, submenu) =
+            let (title, detail, subtitle, icon, checked, enabled, destructive, key, submenu, switch) =
                 match row {
                     PopupRow::Heading(label) => {
                         return ui::hstack()
@@ -477,6 +482,25 @@ fn draw_level(
                         *destructive,
                         if workspace { "" } else { key.as_str() },
                         false,
+                        None,
+                    ),
+                    PopupRow::Switch {
+                        label,
+                        icon,
+                        on,
+                        enabled,
+                        ..
+                    } => (
+                        label.title.as_str(),
+                        None,
+                        None,
+                        *icon,
+                        false,
+                        *enabled,
+                        false,
+                        "",
+                        false,
+                        Some(*on),
                     ),
                     PopupRow::Submenu {
                         label,
@@ -493,6 +517,7 @@ fn draw_level(
                         false,
                         "",
                         true,
+                        None,
                     ),
                     PopupRow::Entry {
                         name, dir, checked, ..
@@ -513,6 +538,7 @@ fn draw_level(
                             false,
                             "",
                             *dir,
+                            None,
                         )
                     }
                 };
@@ -692,6 +718,22 @@ fn draw_level(
                         .flex_shrink(0.0)
                         .child(ui::text(key).text_size(small).color(dim).flex_shrink(0.0)),
                 );
+            }
+            if let Some(on) = switch {
+                let accent = p.accent;
+                let track_off = tokens.colors.ink.alpha(tokens.colors.ink.a * 0.16);
+                band = band.child(ui::custom((24.0, band_title_h), move |frame, slot, clip| {
+                    let track = Rect::new(slot.x, slot.y + (slot.h - 14.0) / 2.0, 24.0, 14.0);
+                    frame.rect_clipped(
+                        track,
+                        if on { accent } else { track_off },
+                        7.0,
+                        clip,
+                    );
+                    let dot_x = if on { track.x + 12.0 } else { track.x + 2.0 };
+                    let dot = Rect::new(dot_x, track.y + 2.0, 10.0, 10.0);
+                    frame.rect_clipped(dot, Color::hex(0xFFFFFF), 5.0, clip);
+                }));
             }
             if submenu {
                 band = band.child(ui::custom((8.0, band_title_h), move |frame, slot, clip| {

@@ -864,6 +864,10 @@ impl App {
 
         // 菜单上显示的快捷键按菜单弹出的位置取：文件树中取文件树的键位，编辑区中取编辑区的键位。
         let app_menu = matches!(target, MenuTarget::AppMenu);
+        // 右侧网页面板「⋯」菜单（1.x `.rp-pop`）：墨记主题下始终在窗口里画出来，不借系统菜单——
+        // 1.x 本就是应用内一张自绘浮层（缩放步进胶囊、迷你开关、分隔线等系统菜单画不出的控件），
+        // 不是「没有系统菜单时」的退路，换了主题（非墨记）才回退到系统菜单。
+        let web_more_menu = matches!(target, MenuTarget::WebPage) && self.ui_tokens.is_momark;
         let context = match &target {
             MenuTarget::AppMenu => self.key_context(),
             MenuTarget::Tree(_) => Context::Tree,
@@ -962,9 +966,14 @@ impl App {
         self.sync_sidebar_footer();
         self.set_hover(Hover::None);
 
-        // 没有系统菜单（macOS 以外的平台，以及没有窗口的测试中）：在窗口里画出来，由应用自己
-        // 处理悬停、点击和按键，打开期间菜单按钮保持按下的样子。
-        if app_menu || workspace_menu || !cfg!(target_os = "macos") || self.window.handle.is_none()
+        // 没有系统菜单（macOS 以外的平台，以及没有窗口的测试中），或墨记主题下的右侧网页面板
+        // 「⋯」菜单（见上，始终自绘）：在窗口里画出来，由应用自己处理悬停、点击和按键，打开
+        // 期间菜单按钮保持按下的样子。
+        if app_menu
+            || workspace_menu
+            || web_more_menu
+            || !cfg!(target_os = "macos")
+            || self.window.handle.is_none()
         {
             let mut rows = self.popup_rows(&entries, context, &mut 0);
             if app_menu {

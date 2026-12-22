@@ -79,6 +79,16 @@ pub(crate) enum PopupRow {
         tag: isize,
         destructive: bool,
     },
+    /// 开关行（墨记主题的应用内弹出菜单专用，1.x `.rp-pop .mi-switch`）：文字、左边的图标、
+    /// 开关状态、编号（同 [`PopupRow::Item::tag`]）。取代 [`PopupRow::Item`] 的打勾样式，画成
+    /// 右侧一枚迷你开关，其余点击、快捷键行为与普通命令行相同。
+    Switch {
+        label: MenuLabel,
+        icon: Option<MenuIcon>,
+        on: bool,
+        enabled: bool,
+        tag: isize,
+    },
     /// 子菜单：标题、图标、是否打勾、子项。
     Submenu {
         label: MenuLabel,
@@ -104,7 +114,7 @@ impl PopupRow {
     pub(crate) fn selectable(&self) -> bool {
         match self {
             PopupRow::Heading(_) | PopupRow::Separator | PopupRow::Query(_) => false,
-            PopupRow::Item { enabled, .. } => *enabled,
+            PopupRow::Item { enabled, .. } | PopupRow::Switch { enabled, .. } => *enabled,
             PopupRow::Submenu { .. } | PopupRow::Entry { .. } => true,
         }
     }
@@ -488,6 +498,23 @@ impl App {
             match entry {
                 MenuEntry::Item(command, enabled) => {
                     *numbered += 1;
+                    // 墨记主题下，适应宽度 / 移动端样式两项画成迷你开关（1.x `.mi-switch`），
+                    // 不是打勾；其余行为（点击切换、编号找回命令）与普通命令行相同。
+                    if self.ui_tokens.is_momark
+                        && matches!(
+                            command,
+                            MenuCommand::WebFitWidth | MenuCommand::WebMobileMode
+                        )
+                    {
+                        rows.push(PopupRow::Switch {
+                            label: self.menu_label(*command),
+                            icon: self.menu_icon_kind(*command),
+                            on: self.menu_checked(*command),
+                            enabled: *enabled,
+                            tag: *numbered,
+                        });
+                        continue;
+                    }
                     let mut key = command
                         .shortcut(context)
                         .map(|s| s.label(keymap::Os::CURRENT))
@@ -675,6 +702,9 @@ impl App {
             Some((level, Some(row))) => match &popup.levels[level].rows[row] {
                 PopupRow::Item {
                     enabled: true, tag, ..
+                }
+                | PopupRow::Switch {
+                    enabled: true, tag, ..
                 } => Outcome::Choose(*tag),
                 PopupRow::Entry {
                     path, dir: false, ..
@@ -788,6 +818,9 @@ impl App {
             }
             Key::Named(NamedKey::Enter | NamedKey::Space) => match row {
                 Some(PopupRow::Item {
+                    enabled: true, tag, ..
+                })
+                | Some(PopupRow::Switch {
                     enabled: true, tag, ..
                 }) => Outcome::Choose(*tag),
                 Some(PopupRow::Entry {
