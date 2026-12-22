@@ -249,10 +249,18 @@ impl App {
                 self.apply_embed_meta(edit.key, edit.meta);
             }
             if self.plugins.enabled(BROWSER) {
+                // 网页视图是原生 NSView 子视图，层级恒在 Rust 绘制的窗口内容之上：窗口内菜单
+                // （`popup_menu` 系统）即使在绘制顺序上画在最后，也会被它盖住。「⋯」更多菜单
+                // 锚定在网页视图正上方，打开期间需要临时隐藏网页视图，让菜单露出来；关闭后
+                // 下一帧按原条件重新显示。
+                let web_menu_open = self.overlays.context_menu.as_ref().is_some_and(|menu| {
+                    matches!(menu.target, crate::app::MenuTarget::WebPage) && menu.popup.is_some()
+                });
                 // 网页视图盖在面板内容区上：只在面板完全展开、停在网页档时显示。
                 let content = self.hits.right_panel_web.filter(|_| {
                     self.right_panel.motion.is_none()
                         && self.right_panel.tab == crate::app::right_panel::PanelTab::Web
+                        && !web_menu_open
                 });
                 let active = self.right_panel.active;
                 let before: Vec<(String, String, bool)> = self
