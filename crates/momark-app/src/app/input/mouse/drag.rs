@@ -523,6 +523,9 @@ impl App {
             }
             // 设置卡片在上面设置浮层打开时的分支中拖动；浮层已关闭时不再处理。
             Drag::None | Drag::SettingsCard { .. } => {}
+            // 拖动本身无需额外处理：是否落在主标签栏上在松开时判定，拖动期间只需跟手重绘
+            // （出 [`crate::view::draw_right_title_drag`] 高亮投放区）。
+            Drag::RightDocTitle { .. } => self.request_redraw(),
         }
     }
 

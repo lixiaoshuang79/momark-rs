@@ -2,8 +2,6 @@ use super::*;
 
 #[test]
 fn top_bar_settings_button_stays_reachable_across_modes_and_windows_chrome() {
-    use crate::app::workspace::notebook::FOOTER_IDLE_OPACITY;
-
     let dir = sample_folder("top-bar-settings-btn");
     let note = dir.join("note.md");
     std::fs::write(&note, "# Title\n\n## Section\n").unwrap();
@@ -33,10 +31,12 @@ fn top_bar_settings_button_stays_reachable_across_modes_and_windows_chrome() {
     assert_eq!(tip_rect, btn);
     assert!(tip_text.starts_with(momark_i18n::t!("cmd-settings")));
 
-    // 无工作区 + 大纲模式 + 侧栏收起时，设置入口仍然可达。
+    // 无工作区 + 大纲常驻标题轨 + 侧栏收起时，设置入口仍然可达。
     single.show_outline();
+    single.panels.sidebar.heading_rail_motion = None;
     paint(&mut single);
-    assert_eq!(single.panels.sidebar.view, SidebarView::Outline);
+    assert!(single.panels.sidebar.heading_rail_pinned);
+    assert!(!single.panels.sidebar.visible);
     assert!(single.layout.settings_button.w > 0.0);
 
     single.set_sidebar(false);
@@ -56,15 +56,15 @@ fn top_bar_settings_button_stays_reachable_across_modes_and_windows_chrome() {
     single.close_settings();
     assert!(single.run_action(crate::keymap::Action::MarkdownFocusMode));
 
-    // 2. 有工作区时：大纲/搜索模式均可见设置按钮；大纲不与常驻低透明度工作区底栏重叠。
+    // 2. 有工作区时：大纲常驻标题轨、搜索模式均可见设置按钮。
     let (mut ws, root) = note_app("top-bar-settings-ws");
     ws.window.controls = true;
     ws.open_path(&root.join("薄荷.md"));
     ws.show_outline();
+    ws.panels.sidebar.heading_rail_motion = None;
     paint(&mut ws);
-    assert_eq!(ws.panels.sidebar.view, SidebarView::Outline);
-    assert_eq!(ws.sidebar_footer_opacity(), FOOTER_IDLE_OPACITY);
-    assert!(ws.layout.outline.bottom() <= ws.panels.sidebar.navigation.footer.y);
+    assert!(ws.panels.sidebar.heading_rail_pinned);
+    assert!(!ws.sidebar_open());
     let ws_btn = ws.layout.settings_button;
     press(&mut ws, ws_btn);
     paint(&mut ws);

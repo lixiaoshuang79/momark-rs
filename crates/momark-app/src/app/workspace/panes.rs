@@ -566,6 +566,16 @@ impl App {
         vec![self.pane_rects(self.editor.panes.focused, self.panes.area)]
     }
 
+    /// 右栏停靠文档的标题拖回主标签栏时的投放区：主编辑窗格自身的标签栏矩形。
+    ///
+    /// 不能直接用 [`crate::layout::Layout::tabs`]（`self.layout.tabs`）：右栏停靠窗格成为
+    /// 前台时 [`Self::use_pane_rects`] 会把该字段换成停靠窗格的（零宽）标签栏，这正是
+    /// 用户要拖回主标签栏时的常见前台状态。这里改用 [`Self::pane_areas`] 在
+    /// [`Self::place_panes`] 排布时各窗格各自留存的矩形，不随前台切换变化。
+    pub(crate) fn right_title_drop_zone(&self) -> Option<momark_render::Rect> {
+        self.pane_areas().into_iter().next().map(|r| r.tabs)
+    }
+
     /// `(x, y)` 所在的窗格（含它的标签栏）；没有拆分时为 `None`。
     pub(in crate::app) fn pane_at(&self, x: f32, y: f32) -> Option<PaneRects> {
         (self.panes.rects.iter())

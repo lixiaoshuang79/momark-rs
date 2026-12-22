@@ -172,6 +172,9 @@ impl App {
         if self.hits.split_close.contains(x, y) {
             return Target::TitleClose;
         }
+        if self.hits.title_right_doc.contains(x, y) {
+            return Target::TitleRightDrag;
+        }
         if self.hits.document_title.contains(x, y) {
             return Target::TitlePath;
         }
@@ -635,6 +638,8 @@ pub(super) enum Target {
     TitleSwap,
     /// 标题栏分屏右侧文档名后的关闭按钮。
     TitleClose,
+    /// 标题栏分屏标题右侧文档名文字：按下拖动可把该文档从右栏收回，在主标签栏打开。
+    TitleRightDrag,
     /// 顶栏空白处，按下后拖动窗口。
     TitleBar,
     /// 应用绘制的标题栏上的窗口按钮。

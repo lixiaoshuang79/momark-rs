@@ -1,5 +1,4 @@
 use super::*;
-use crate::app::OutlineTarget;
 use crate::layout::SidebarView;
 
 mod standalone;
@@ -170,16 +169,11 @@ fn notebook_sidebar_toggle_stays_beside_the_window_buttons() {
     assert_eq!(toggle.x, 48.0);
     assert_eq!(toggle.w, 32.0);
     assert_eq!(nav.tree_menu.right(), app.layout.sidebar.right() - 12.0);
-    assert_eq!(nav.outline.right() + BUTTON_GAP, nav.tree_menu.x);
-    assert_eq!(nav.search.right() + BUTTON_GAP, nav.outline.x);
+    assert_eq!(nav.search.right() + BUTTON_GAP, nav.tree_menu.x);
     assert!(nav.search.x >= toggle.right() + BUTTON_GAP);
     assert_eq!(nav.tree_menu.y, toggle.y);
     let controls = app.caption_controls();
-    assert!(
-        controls.contains(&nav.tree_menu)
-            && controls.contains(&nav.outline)
-            && controls.contains(&nav.search)
-    );
+    assert!(controls.contains(&nav.tree_menu) && controls.contains(&nav.search));
 
     // 墨记：文件按钮在侧栏开着时收起侧栏，否则开关浮动文件抽屉（1.x 规范 2.5）；
     // 侧栏改由抽屉里的「在侧栏中打开」等入口打开，这里直接打开以检查按钮不随侧栏移动。
@@ -399,7 +393,7 @@ fn notebook_sidebar_reaches_search_creation_and_outline() {
     assert_eq!(nav.root_row.y, top_end + 4.0);
     assert_eq!(app.layout.tree.y, top_end + 4.0 + app.tree_row_height());
     assert!(nav.footer.bottom() <= app.layout.sidebar.bottom());
-    assert!(nav.search.right() < nav.outline.x && nav.outline.right() < nav.tree_menu.x);
+    assert!(nav.search.right() < nav.tree_menu.x);
     let search = nav.search;
     let menu = nav.tree_menu;
     assert_eq!(
@@ -487,12 +481,12 @@ fn notebook_sidebar_reaches_search_creation_and_outline() {
     app.open_path(&tea);
     paint(&mut app);
 
-    let outline_btn = app.panels.sidebar.navigation.outline;
-    press(&mut app, outline_btn);
+    // 大纲现在由左侧标题轨承载：⌘7 常驻展开标题轨，停靠侧栏保持收起。
+    app.run_action(crate::keymap::Action::ShowOutline);
+    app.panels.sidebar.heading_rail_motion = None;
     paint(&mut app);
-    assert_eq!(app.panels.sidebar.view, SidebarView::Outline);
-    assert!(app.layout.tree.h == 0.0 && app.layout.outline.h > 200.0);
-    assert_eq!(app.panels.sidebar.navigation.outline, outline_btn);
+    assert!(app.panels.sidebar.heading_rail_pinned);
+    assert!(!app.sidebar_open());
     let items: Vec<_> = app
         .panels
         .outline
@@ -501,25 +495,20 @@ fn notebook_sidebar_reaches_search_creation_and_outline() {
         .map(|s| (s.depth, s.name.as_str()))
         .collect();
     assert_eq!(items, [(0, "茶"), (1, "冲泡"), (2, "时间")]);
-    assert!(
-        app.hits
-            .outline
-            .iter()
-            .all(|(_, hit)| matches!(hit, OutlineTarget::Row(_)))
-    );
     let row = app
         .hits
-        .outline
+        .heading_rail
         .iter()
-        .find(|(_, hit)| *hit == OutlineTarget::Row(2))
+        .find(|(_, i)| *i == 2)
         .unwrap()
         .0;
     press(&mut app, row);
     let doc = app.editor.active().unwrap();
     assert_eq!(doc.text().line_of(doc.selection.head), 6);
-    press(&mut app, outline_btn);
+    app.toggle_heading_rail_pinned();
+    app.panels.sidebar.heading_rail_motion = None;
     paint(&mut app);
-    assert_eq!(app.panels.sidebar.view, SidebarView::Files);
+    assert!(!app.panels.sidebar.heading_rail_pinned);
     let _ = std::fs::remove_dir_all(root.parent().unwrap());
 }
 

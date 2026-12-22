@@ -222,7 +222,7 @@ impl App {
         }
         self.ensure_default_home_tab();
         self.switch_terminal(session.as_ref().and_then(|s| s.terminal.as_ref()));
-        if self.panels.sidebar.view == SidebarView::Outline {
+        if self.panels.sidebar.view == SidebarView::Outline || self.heading_rail_eligible() {
             self.sync_outline(Instant::now());
         }
 

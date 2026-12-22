@@ -142,6 +142,7 @@ impl App {
             Target::TitleReveal => Hover::TitleReveal,
             Target::TitleSwap => Hover::TitleSwap,
             Target::TitleClose => Hover::TitleClose,
+            Target::TitleRightDrag => Hover::TitleRightDrag,
             // 遮挡下方但没有按钮的区域，以及没有悬停效果的部件：输入条、顶栏空白、编辑区文字。
             Target::Blocked
             | Target::Prompt
@@ -362,7 +363,9 @@ impl App {
             }
         } else if matches!(self.pointer.drag, Drag::MarginMarquee) {
             CursorIcon::Default
-        } else if self.pointer.hover == Hover::BlockHandle {
+        } else if matches!(self.pointer.drag, Drag::RightDocTitle { .. }) {
+            CursorIcon::Grabbing
+        } else if matches!(self.pointer.hover, Hover::TitleRightDrag | Hover::BlockHandle) {
             CursorIcon::Grab
         } else if matches!(
             self.pointer.hover,

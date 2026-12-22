@@ -360,10 +360,6 @@ impl App {
             self.note_recent_file();
             if was_start_home && self.state.sidebar_outline && self.outline_view_available() {
                 self.restore_sidebar_view();
-                if self.editor.workspace.is_none() && self.active_is_markdown() {
-                    self.panels.sidebar.visible = true;
-                    self.panels.sidebar.motion = None;
-                }
             }
             self.relayout();
             self.reveal_active();

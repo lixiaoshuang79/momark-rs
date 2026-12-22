@@ -372,24 +372,17 @@ impl App {
         }
     }
 
-    /// 打开大纲并将焦点交给大纲（`⌘7`）。
+    /// 打开大纲（`⌘7`）：墨记写作窗口交给左侧标题轨常驻；其他场景仍用侧栏大纲档。
     pub(in crate::app) fn show_outline(&mut self) {
         if self.config.outline == Some(false) && !self.notebook_sidebar() {
             self.flash(t!("workspace-outline-off"));
             return;
         }
         if self.writing_workspace() {
-            if self.panels.sidebar.view != SidebarView::Outline {
-                self.panels.outline.source = None;
-                self.panels.outline.revealed = None;
+            if !self.panels.sidebar.heading_rail_pinned {
+                self.toggle_heading_rail_pinned();
             }
-            self.set_sidebar_view(SidebarView::Outline);
             self.remember_sidebar_outline(true);
-            self.set_sidebar(true);
-            self.focus = Focus::Outline;
-            self.panels.outline.selected = None;
-            self.sync_outline(Instant::now());
-            self.request_redraw();
             return;
         }
         self.set_sidebar_view(SidebarView::Files);
@@ -405,9 +398,16 @@ impl App {
         self.request_redraw();
     }
 
-    /// 按全局持久化偏好恢复侧栏视图（大纲或目录）。
+    /// 按全局持久化偏好恢复侧栏视图（大纲或目录）。墨记写作窗口的大纲由左侧标题轨承载，
+    /// 不再把停靠侧栏切进大纲档——否则无目录窗口的侧栏头部只剩这一个按钮，一旦去掉就会
+    /// 停在大纲视图没有回文件视图的入口。
     pub(crate) fn restore_sidebar_view(&mut self) {
         if !self.state.sidebar_outline || !self.outline_view_available() {
+            return;
+        }
+        if self.writing_workspace() {
+            self.panels.sidebar.heading_rail_pinned = true;
+            self.sync_outline(Instant::now());
             return;
         }
         if self.panels.sidebar.view != SidebarView::Outline {

@@ -407,6 +407,7 @@ pub fn draw(app: &mut App, frame: &mut Frame<'_>) {
     copied_drawer::draw_copied_drawer(app, frame);
     draw_tree_drag(app, frame);
     draw_tab_drag(app, frame);
+    draw_right_title_drag(app, frame);
     workspace::library::draw_card_drag(app, frame);
 
     // 新建工作树对话框覆盖整个窗口，打开时同样不绘制悬停提示。
@@ -768,6 +769,31 @@ fn draw_tab_drag(app: &App, frame: &mut Frame<'_>) {
         1 => ellipsize(frame, &file, app.fonts.ui, 240.0),
         n => Cow::Owned(t!("workspace-tree-drag-items", count = n)),
     };
+    let (card, icon_x, cy) = draw_drag_card(app, frame, name);
+    draw_file_icon(frame, &app.palette, (icon_x + 1.5, cy), &file, card);
+}
+
+/// 墨记：绘制右栏停靠文档标题拖回主标签栏时跟手的卡片，以及悬停在主标签栏上方时的投放高亮
+/// （同 [`draw_tab_drag`] 反向操作）。移动未超过判定阈值（4 逻辑像素，与标签拖动相同）时
+/// 不画，避免单击时一闪而过。
+fn draw_right_title_drag(app: &App, frame: &mut Frame<'_>) {
+    let Some((doc, start)) = app.right_title_drag() else {
+        return;
+    };
+    let (x, y) = app.mouse();
+    if (x - start.0).hypot(y - start.1) <= 4.0 {
+        return;
+    }
+    let bar = app.right_title_drop_zone().unwrap_or_default();
+    if bar.w > 0.0 && bar.contains(x, y) {
+        let c = app.ui_tokens.colors;
+        frame.rect_clipped(bar, c.hover, 0.0, app.layout.window);
+    }
+    let Some(document) = app.editor.document(doc) else {
+        return;
+    };
+    let file = document.name();
+    let name = ellipsize(frame, &file, app.fonts.ui, 240.0);
     let (card, icon_x, cy) = draw_drag_card(app, frame, name);
     draw_file_icon(frame, &app.palette, (icon_x + 1.5, cy), &file, card);
 }

@@ -42,6 +42,8 @@ pub struct Hits {
     pub(crate) split_swap: Rect,
     /// 标题栏分屏右侧文档名后的关闭按钮命中区域。
     pub(crate) split_close: Rect,
+    /// 标题栏分屏标题右侧文档名文字本身的命中区域：从这里按下可拖回主标签栏。
+    pub(crate) title_right_doc: Rect,
     /// 标题栏右侧字数统计按钮的命中区域。
     pub(crate) title_word_count: Rect,
     pub(crate) focus_mode: Rect,
@@ -206,6 +208,7 @@ impl Hits {
             title_reveal,
             split_swap,
             split_close,
+            title_right_doc,
             title_word_count,
             focus_mode,
             tree_tools,
@@ -279,6 +282,7 @@ impl Hits {
         *title_reveal = Rect::default();
         *split_swap = Rect::default();
         *split_close = Rect::default();
+        *title_right_doc = Rect::default();
         *title_word_count = Rect::default();
         *focus_mode = Rect::default();
         tree_tools.clear();

@@ -66,7 +66,6 @@ impl App {
         let nav = &self.panels.sidebar.navigation;
         let mut client = vec![
             nav.search,
-            nav.outline,
             nav.tree_menu,
             self.hits.document_title,
             self.hits.title_reveal,

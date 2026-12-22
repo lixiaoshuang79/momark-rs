@@ -51,13 +51,14 @@ fn standalone_markdown_file_shows_outline_without_a_folder() {
     assert!(app.library_root().is_none());
     assert!(!app.sidebar_open());
 
+    // 大纲现在由左侧标题轨承载：⌘7 常驻展开标题轨，停靠侧栏保持收起（不再有「显示文件」
+    // 切换按钮，也就不会出现停在大纲视图却回不去文件视图的死角）。
     app.run_action(crate::keymap::Action::ShowOutline);
+    app.panels.sidebar.heading_rail_motion = None;
     paint(&mut app);
-    assert!(app.sidebar_open());
-    assert_eq!(app.panels.sidebar.view, SidebarView::Outline);
-    assert!(app.layout.outline.h > 200.0);
-    let outline_btn = app.panels.sidebar.navigation.outline;
-    assert!(outline_btn.w > 0.0);
+    assert!(!app.sidebar_open());
+    assert!(app.panels.sidebar.heading_rail_pinned);
+    assert!(app.heading_rail_visible());
     let items: Vec<_> = app
         .panels
         .outline
@@ -69,24 +70,20 @@ fn standalone_markdown_file_shows_outline_without_a_folder() {
 
     let row = app
         .hits
-        .outline
+        .heading_rail
         .iter()
-        .find(|(_, hit)| *hit == OutlineTarget::Row(1))
+        .find(|(_, i)| *i == 1)
         .unwrap()
         .0;
     press(&mut app, row);
     let doc = app.editor.active().unwrap();
     assert_eq!(doc.text().line_of(doc.selection.head), 2);
 
-    press(&mut app, outline_btn);
+    app.toggle_heading_rail_pinned();
+    app.panels.sidebar.heading_rail_motion = None;
     paint(&mut app);
-    assert_eq!(app.panels.sidebar.view, SidebarView::Files);
-    assert!(app.panels.sidebar.navigation.open_folder.h > 0.0);
-    assert_eq!(app.panels.sidebar.navigation.outline, outline_btn);
-
-    press(&mut app, outline_btn);
-    paint(&mut app);
-    assert_eq!(app.panels.sidebar.view, SidebarView::Outline);
+    assert!(!app.panels.sidebar.heading_rail_pinned);
+    assert!(!app.sidebar_open());
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -104,28 +101,28 @@ fn standalone_markdown_outline_respects_the_outline_setting() {
     app.panels.sidebar.legacy_chrome = false;
     app.open_path(&note);
     app.run_action(ShowOutline);
+    app.panels.sidebar.heading_rail_motion = None;
     paint(&mut app);
-    assert!(app.outline_shown());
+    assert!(app.panels.sidebar.heading_rail_pinned);
+    assert!(app.heading_rail_visible());
 
     let mut config = app.config.clone();
     config.outline = Some(false);
     app.adopt_config(config);
     paint(&mut app);
-    assert_eq!(app.panels.sidebar.view, SidebarView::Files);
-    assert!(!app.outline_shown());
-    assert_eq!(app.panels.sidebar.navigation.outline.w, 0.0);
+    assert!(!app.heading_rail_eligible());
+    assert!(!app.heading_rail_visible());
 
     app.run_action(ShowOutline);
-    assert_eq!(app.panels.sidebar.view, SidebarView::Files);
+    assert!(!app.heading_rail_visible());
     assert_ne!(app.focus, Focus::Outline);
 
     app.settings_toggle(Setting::Outline);
     paint(&mut app);
-    assert!(app.panels.sidebar.navigation.outline.w > 0.0);
-    app.run_action(ShowOutline);
-    assert!(app.outline_shown());
+    assert!(app.heading_rail_eligible());
+    assert!(app.heading_rail_visible());
     app.settings_toggle(Setting::Outline);
-    assert!(!app.outline_shown());
+    assert!(!app.heading_rail_visible());
 
     let _ = std::fs::remove_dir_all(dir);
 }

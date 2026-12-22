@@ -560,6 +560,8 @@ pub enum Hover {
     TitleSwap,
     /// 标题栏分屏右侧文档名后的关闭按钮。
     TitleClose,
+    /// 标题栏分屏标题右侧文档名文字本身：按下拖动可把该文档从右栏收回，在主标签栏打开。
+    TitleRightDrag,
     /// 差异标签中的可点击目标。
     Diff(DiffTarget),
 }
@@ -586,6 +588,7 @@ impl Hover {
                 | Hover::TitleWordCount
                 | Hover::TitleSwap
                 | Hover::TitleClose
+                | Hover::TitleRightDrag
                 | Hover::Tab(..)
                 | Hover::TabList
                 | Hover::FocusMode
@@ -597,7 +600,6 @@ impl Hover {
                 | Hover::ViewTab(_)
                 | Hover::NotebookNav(
                     workspace::notebook::SidebarTarget::Search
-                        | workspace::notebook::SidebarTarget::OutlineToggle
                         | workspace::notebook::SidebarTarget::TreeMenu
                         | workspace::notebook::SidebarTarget::ViewModeToggle
                 )
@@ -749,6 +751,12 @@ enum Drag {
         side: usize,
         unit: diff::SelectUnit,
         origin: (usize, usize),
+    },
+    /// 墨记：按住顶栏分屏标题右侧文档名拖动：移动超过阈值后视为拖动，松开时鼠标在主标签栏上
+    /// 则把该文档从右栏收回，在那里以普通标签打开（同 1.x 反向操作）。
+    RightDocTitle {
+        doc: DocumentId,
+        start: (f32, f32),
     },
 }
 

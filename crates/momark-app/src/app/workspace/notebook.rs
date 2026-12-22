@@ -11,7 +11,6 @@ const RECENT_LIMIT: usize = 2;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SidebarTarget {
     Search,
-    OutlineToggle,
     TreeMenu,
     RootRow,
     FolderMenu,
@@ -28,7 +27,6 @@ pub(crate) enum SidebarTarget {
 #[derive(Default)]
 pub(crate) struct Navigation {
     pub(crate) search: Rect,
-    pub(crate) outline: Rect,
     pub(crate) tree_menu: Rect,
     pub(crate) root_row: Rect,
     pub(crate) folder_menu: Rect,
@@ -117,8 +115,7 @@ impl App {
                     }
                 };
                 nav.tree_menu = tool(toggle.w);
-                nav.outline = tool(toggle.w + step);
-                nav.search = tool(toggle.w + step * 2.0);
+                nav.search = tool(toggle.w + step);
                 let footer = Rect::new(
                     side.x,
                     (side.bottom() - FOOTER).max(side.y),
@@ -147,35 +144,27 @@ impl App {
                         Rect::new(side.x, tree_top, side.w, (footer.y - tree_top).max(0.0));
                 }
             }
-            (false, SidebarView::Files | SidebarView::Outline) => {
-                use crate::theme::BUTTON_GAP;
-                let toggle = self.layout.sidebar_button;
-                let x = side.right() - 12.0 - toggle.w;
-                if self.config.outline != Some(false) && x >= toggle.right() + BUTTON_GAP {
-                    nav.outline = Rect::new(x, toggle.y, toggle.w, toggle.h);
+            (false, SidebarView::Files) => {
+                let width = (side.w - 44.0).clamp(0.0, 212.0);
+                let x = side.x + (side.w - width) / 2.0;
+                let recent = (0..self.state.recent.len())
+                    .take(RECENT_LIMIT)
+                    .collect::<Vec<_>>();
+                let top = header.bottom();
+                let height = 64.0 + ROW * (recent.len() + 2) as f32;
+                let mut y = top + ((side.bottom() - top - height) * 0.46).max(0.0) + 56.0;
+                let clipped = |y| Rect::new(x, y, width, ROW).intersect(side);
+                let button_width = 133.0_f32.min(width);
+                nav.open_folder =
+                    Rect::new(x + (width - button_width) / 2.0, y, button_width, ROW)
+                        .intersect(side);
+                y += ROW + 14.0;
+                for i in recent {
+                    nav.recent.push((clipped(y), i));
+                    y += ROW;
                 }
-                if self.panels.sidebar.view == SidebarView::Files {
-                    let width = (side.w - 44.0).clamp(0.0, 212.0);
-                    let x = side.x + (side.w - width) / 2.0;
-                    let recent = (0..self.state.recent.len())
-                        .take(RECENT_LIMIT)
-                        .collect::<Vec<_>>();
-                    let top = header.bottom();
-                    let height = 64.0 + ROW * (recent.len() + 2) as f32;
-                    let mut y = top + ((side.bottom() - top - height) * 0.46).max(0.0) + 56.0;
-                    let clipped = |y| Rect::new(x, y, width, ROW).intersect(side);
-                    let button_width = 133.0_f32.min(width);
-                    nav.open_folder =
-                        Rect::new(x + (width - button_width) / 2.0, y, button_width, ROW)
-                            .intersect(side);
-                    y += ROW + 14.0;
-                    for i in recent {
-                        nav.recent.push((clipped(y), i));
-                        y += ROW;
-                    }
-                    nav.more = clipped(y);
-                    self.layout.tree.h = 0.0;
-                }
+                nav.more = clipped(y);
+                self.layout.tree.h = 0.0;
             }
             _ => {}
         }
@@ -390,7 +379,6 @@ impl App {
         }
         [
             (nav.search, SidebarTarget::Search),
-            (nav.outline, SidebarTarget::OutlineToggle),
             (nav.tree_menu, SidebarTarget::TreeMenu),
             (nav.root_row, SidebarTarget::RootRow),
             (nav.open_folder, SidebarTarget::OpenFolder),
@@ -429,20 +417,14 @@ impl App {
         match target {
             SidebarTarget::Search => {
                 if self.panels.sidebar.view == SidebarView::Search {
-                    if self.state.sidebar_outline && self.outline_view_available() {
-                        self.show_outline();
-                    } else {
-                        self.show_files();
-                    }
+                    // 大纲现在由左侧标题轨承载，关闭搜索一律回到文件视图；不调用
+                    // `show_files()`，避免顺带清掉「标题轨常驻」的持久化偏好——两者
+                    // 本来就互不相干，只有用户显式点文件视图时才应清空偏好。
+                    self.set_sidebar_view(SidebarView::Files);
+                    self.focus = Focus::Tree;
+                    self.request_redraw();
                 } else {
                     self.focus_global_search(false, None);
-                }
-            }
-            SidebarTarget::OutlineToggle => {
-                if self.panels.sidebar.view == SidebarView::Outline {
-                    self.show_files();
-                } else {
-                    self.show_outline();
                 }
             }
             SidebarTarget::FolderMenu => {

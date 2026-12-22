@@ -110,6 +110,7 @@ impl App {
         let finish_marquee = matches!(self.pointer.drag, Drag::MarginMarquee);
         let mut pending_link = None;
         let mut pending_image = None;
+        let mut right_title_dropped = false;
         if button == MouseButton::Left {
             match self.pointer.drag {
                 Drag::MarkdownText => {
@@ -121,6 +122,13 @@ impl App {
                 }
                 Drag::MarkdownImage { image, click_count, .. } => {
                     pending_image = Some((image, click_count));
+                }
+                Drag::RightDocTitle { start, .. } => {
+                    let (x, y) = self.pointer.mouse;
+                    right_title_dropped = (x - start.0).hypot(y - start.1) > 4.0
+                        && self
+                            .right_title_drop_zone()
+                            .is_some_and(|bar| bar.contains(x, y));
                 }
                 _ => {}
             }
@@ -137,6 +145,10 @@ impl App {
         }
         if button == MouseButton::Left && finish_marquee {
             self.finish_margin_marquee();
+        }
+        if button == MouseButton::Left && right_title_dropped {
+            // 右栏文档拖到主标签栏：收回停靠，以普通标签在那里打开（1.x 反向操作）。
+            self.close_right_doc();
         }
         if let Some(link) = pending_link {
             self.open_markdown_link(link);

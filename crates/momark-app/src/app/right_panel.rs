@@ -16,6 +16,7 @@ use std::time::Duration;
 use momark_render::Rect;
 
 use super::App;
+use crate::app::Drag;
 use crate::app::animation::Clock;
 
 /// 打开动画时长（1.x：360ms）。
@@ -906,6 +907,16 @@ impl App {
     /// 当前停靠文档的编号。
     pub(crate) fn docked_doc_id(&self) -> Option<momark_editor::DocumentId> {
         self.editor.docked_doc()
+    }
+
+    /// 正在把右栏停靠文档的标题拖向主标签栏：被拖动的文档编号与按下时的鼠标位置。
+    /// `Drag` 是 `app` 模块的私有类型，视图层画跟手卡片和投放高亮用这个方法读取，不直接
+    /// 匹配该枚举。
+    pub(crate) fn right_title_drag(&self) -> Option<(momark_editor::DocumentId, (f32, f32))> {
+        match self.pointer.drag {
+            Drag::RightDocTitle { doc, start } => Some((doc, start)),
+            _ => None,
+        }
     }
 
     /// 前台是右栏停靠窗格时，换回原来的编辑窗格（右栏隐藏、停靠文档关闭、开始打开其他文档等）。

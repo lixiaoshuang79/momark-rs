@@ -463,6 +463,14 @@ impl App {
             }
             Target::TitleSwap => self.swap_split_docs(),
             Target::TitleClose => self.close_right_doc(),
+            Target::TitleRightDrag => {
+                if let Some(doc) = self.docked_doc_id() {
+                    self.pointer.drag = Drag::RightDocTitle {
+                        doc,
+                        start: (x, y),
+                    };
+                }
+            }
             Target::TitleWordCount => {
                 self.status.word_count_mode = self.status.word_count_mode.next();
                 self.request_redraw();

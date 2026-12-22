@@ -1302,3 +1302,73 @@ fn momark_tab_dragged_into_an_already_open_right_panel_opens_there() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// 反向操作：按住顶栏分屏标题右侧的文档名拖到主标签栏，松手把该文档从右栏收回，在那里以
+/// 普通标签打开——右栏随之没有文档可停靠而收起分屏标题。
+#[test]
+fn momark_right_doc_title_dragged_into_main_tabs_opens_there() {
+    let dir = search_folder("tabs-right-title-drag");
+    std::fs::write(dir.join("a.md"), "# A\n").unwrap();
+    std::fs::write(dir.join("b.md"), "# B\n").unwrap();
+    let mut app = app_with(&dir, false);
+    app.ui_tokens.is_momark = true;
+    app.panels.sidebar.legacy_chrome = false;
+    app.open_path(&dir.join("a.md"));
+    app.open_path(&dir.join("b.md"));
+    app.open_in_right_split_from_tab(&dir.join("b.md"));
+    app.right_panel.motion = None;
+    app.relayout();
+    paint(&mut app);
+    assert!(app.right_panel.open);
+    let docked = app.editor.docked_doc();
+    assert!(docked.is_some(), "拖进右栏后应停靠 b.md");
+    let title = app.hits.title_right_doc;
+    assert!(title.w > 0.0, "右栏停靠着文档时顶栏应显示分屏标题");
+
+    let (x, y) = (title.x + title.w / 2.0, title.y + title.h / 2.0);
+    app.on_mouse_move(x, y);
+    app.on_mouse_down(MouseButton::Left);
+    let bar = app.right_title_drop_zone().expect("docked 时主窗格也应有投放区");
+    assert!(bar.w > 0.0);
+    let (tx, ty) = (bar.x + bar.w / 2.0, bar.y + bar.h / 2.0);
+    app.on_mouse_move(tx, ty);
+    paint(&mut app);
+    app.on_mouse_up(MouseButton::Left);
+
+    assert!(app.editor.docked_doc().is_none(), "右栏应已收回停靠");
+    assert!(!app.editor.panes.is_split(), "没有别的分屏时窗格应合回一个");
+    assert_eq!(
+        app.editor.active().map(|d| d.id),
+        docked,
+        "拖回的文档应成为主标签栏的当前标签"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 只是单击分屏标题右侧的文档名（移动未超过拖动判定阈值）不触发收回，避免误触。
+#[test]
+fn momark_right_doc_title_click_without_drag_does_not_undock() {
+    let dir = search_folder("tabs-right-title-click");
+    std::fs::write(dir.join("a.md"), "# A\n").unwrap();
+    std::fs::write(dir.join("b.md"), "# B\n").unwrap();
+    let mut app = app_with(&dir, false);
+    app.ui_tokens.is_momark = true;
+    app.panels.sidebar.legacy_chrome = false;
+    app.open_path(&dir.join("a.md"));
+    app.open_path(&dir.join("b.md"));
+    app.open_in_right_split_from_tab(&dir.join("b.md"));
+    app.right_panel.motion = None;
+    app.relayout();
+    paint(&mut app);
+    let docked = app.editor.docked_doc();
+    assert!(docked.is_some());
+    let title = app.hits.title_right_doc;
+
+    let (x, y) = (title.x + title.w / 2.0, title.y + title.h / 2.0);
+    app.on_mouse_move(x, y);
+    app.on_mouse_down(MouseButton::Left);
+    app.on_mouse_up(MouseButton::Left);
+
+    assert_eq!(app.editor.docked_doc(), docked, "未拖动时右栏停靠不变");
+    let _ = std::fs::remove_dir_all(&dir);
+}

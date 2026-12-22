@@ -346,7 +346,8 @@ impl App {
 
     /// 窗口建好时按现场恢复侧栏的开关：启动时恢复的目录在窗口创建之前打开。
     ///
-    /// 侧栏直接到位，没有收起动画。
+    /// 侧栏直接到位，没有收起动画。墨记写作窗口的大纲偏好只负责常驻标题轨（见
+    /// [`Self::restore_sidebar_view`]），不再抢在下面把停靠侧栏强行展开。
     pub(in crate::app) fn restore_sidebar_for_window(&mut self) {
         let session = self
             .editor
@@ -360,24 +361,23 @@ impl App {
             self.panels.sidebar.visible = false;
             self.panels.sidebar.motion = None;
         }
+        if !self.is_start_home() && self.state.sidebar_outline && self.outline_view_available() {
+            self.restore_sidebar_view();
+        }
         if self.editor.workspace.is_none()
             && !self.is_start_home()
             && !self.panels.sidebar.quick_open_outline
             && let Some(open) = self.state.draft_sidebar_open
         {
-            self.panels.sidebar.visible = open;
+            // 常驻标题轨与停靠侧栏互斥：标题轨已经常驻时，遗留的「草稿侧栏曾打开」偏好
+            // 不应再把侧栏强行展开到标题轨前面挡住它。
+            self.panels.sidebar.visible = open && !self.panels.sidebar.heading_rail_pinned;
             self.panels.sidebar.motion = None;
-            if open && self.state.sidebar_outline && self.outline_view_available() {
-                self.restore_sidebar_view();
-            }
-            return;
-        }
-        if !self.is_start_home() && self.state.sidebar_outline && self.outline_view_available() {
-            self.restore_sidebar_view();
-            if self.editor.workspace.is_none() && self.active_is_markdown() {
-                self.panels.sidebar.visible = true;
+            if std::mem::take(&mut self.panels.sidebar.quick_open_outline) {
+                self.open_sidebar_outline_for_markdown();
                 self.panels.sidebar.motion = None;
             }
+            return;
         }
         if std::mem::take(&mut self.panels.sidebar.quick_open_outline) {
             self.open_sidebar_outline_for_markdown();

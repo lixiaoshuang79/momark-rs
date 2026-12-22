@@ -10,7 +10,6 @@ pub(super) fn draw_top_tools(app: &App, frame: &mut Frame<'_>) {
     let clip = app.layout.sidebar;
     let hot = |target| app.pointer.hover == Hover::NotebookNav(target);
     let tools_open = app.notebook_menu_open(SidebarTarget::TreeMenu);
-    let outline_active = app.panels.sidebar.view == crate::layout::SidebarView::Outline;
     let search_active = app.panels.sidebar.view == crate::layout::SidebarView::Search;
 
     let search = nav.search;
@@ -25,20 +24,6 @@ pub(super) fn draw_top_tools(app: &App, frame: &mut Frame<'_>) {
         );
         let color = if search_active { p.text } else { p.text_muted };
         icons::magnifier(frame, center(search), color, search);
-    }
-
-    let outline = nav.outline;
-    if outline.w > 0.0 {
-        draw_button(
-            frame,
-            p,
-            outline,
-            clip,
-            hot(SidebarTarget::OutlineToggle),
-            outline_active,
-        );
-        let color = if outline_active { p.text } else { p.text_muted };
-        icons::outline_view(frame, center(outline), color, outline);
     }
 
     let menu = nav.tree_menu;

@@ -1168,14 +1168,6 @@ pub(in crate::view) fn tooltip(app: &App) -> Option<(Rect, String)> {
                     };
                     Some((nav.search, tip))
                 }
-                OutlineToggle => {
-                    let key = if app.panels.sidebar.view == SidebarView::Outline {
-                        with_key(t!("cmd-show-files"), Some(Action::ShowFiles))
-                    } else {
-                        with_key(t!("workspace-outline-title"), Some(Action::ShowOutline))
-                    };
-                    Some((nav.outline, key))
-                }
                 TreeMenu => Some((nav.tree_menu, t!("workspace-notebook-tree-menu").to_owned())),
                 ViewModeToggle => {
                     let label = if app.panels.sidebar.file_mode

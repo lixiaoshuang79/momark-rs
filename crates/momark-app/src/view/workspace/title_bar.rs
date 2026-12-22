@@ -188,6 +188,7 @@ fn draw_split_title(app: &mut App, frame: &mut Frame<'_>, bar: Rect, title: &Spl
     // 右侧文件名与关闭 ×。
     let rx = start_x + lw + sep_w;
     frame.text_faux(FontKind::Ui, bold, size, rx, baseline, &right, c.muted, bar);
+    app.hits.title_right_doc = Rect::new(rx - 2.0, bar.y + 6.0, rw + 4.0, bar.h - 12.0);
     let close = Rect::new(rx + rw + 4.0, bar.y + (bar.h - 18.0) / 2.0, 18.0, 18.0);
     let close_hover = app.pointer.hover == Hover::TitleClose;
     if close_hover {

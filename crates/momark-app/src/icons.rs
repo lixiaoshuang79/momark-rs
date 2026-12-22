@@ -565,35 +565,6 @@ pub fn list_view(frame: &mut Frame<'_>, (cx, cy): (f32, f32), color: Color, clip
     frame.stroke(&lines, RING_STROKE, color, clip);
 }
 
-/// 绘制「大纲视图」图标，约 11×9（含描边约 12×10）：树形层级目录（ListTree）——左侧竖干线
-/// 带出两条圆角分支，右侧顶部为主标题长横线、下方为两条明显向右缩进的子标题短横线，
-/// 与左上角主菜单 `☰` 清晰区分，并与相邻放大镜、筛选图标尺寸均衡。
-pub fn outline_view(frame: &mut Frame<'_>, (cx, cy): (f32, f32), color: Color, clip: Rect) {
-    let left = cx - 5.25;
-    let right = cx + 5.75;
-    let top = cy - 4.5;
-    let mid = cy;
-    let bot = cy + 4.5;
-    let r = 1.75;
-    let branch_end = cx - 2.25;
-    let child_start = cx + 0.25;
-    let shapes = [
-        // 左侧竖向干线（从顶部延伸至底行圆角起点）。
-        Stroke::Line(left, top, left, bot - r),
-        // 中行圆角分支。
-        Stroke::Arc(left + r, mid - r, r, FRAC_PI_2, PI),
-        Stroke::Line(left + r, mid, branch_end, mid),
-        // 底行圆角分支。
-        Stroke::Arc(left + r, bot - r, r, FRAC_PI_2, PI),
-        Stroke::Line(left + r, bot, branch_end, bot),
-        // 顶部主标题长横线，以及下方两条显著缩进的子标题短横线。
-        Stroke::Line(branch_end, top, right, top),
-        Stroke::Line(child_start, mid, right, mid),
-        Stroke::Line(child_start, bot, right, bot),
-    ];
-    frame.stroke(&shapes, RING_STROKE, color, clip);
-}
-
 /// 绘制「平铺列表视图」图标，约 10.5×12：三层百叶窗分隔框，对应连续平铺卡片。
 pub fn flat_list(frame: &mut Frame<'_>, (cx, cy): (f32, f32), color: Color, clip: Rect) {
     let box_outline = rounded_outline(cx - 5.25, cy - 6.0, 10.5, 12.0, 1.5);
