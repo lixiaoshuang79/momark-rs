@@ -81,6 +81,48 @@ fn the_text_width_has_three_levels() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// 正文宽度百分比（1.x 的 `editorLineWidth: "N%"`）：没设固定像素时按编辑区宽度的
+/// 百分比计算，再扣去左右各 32 逻辑像素留白，下限 200；像素优先于百分比。
+#[test]
+fn the_text_width_percent_scales_with_the_editor_area() {
+    let (mut app, dir) = notes("md-width-percent", PreviewMode::Preview);
+    crate::app::snapshot::use_momark_typography(&mut app);
+    app.toggle_sidebar();
+    settle(&mut app);
+
+    let area = app.preview.markdown.area;
+    let room = |app: &App| {
+        let left = app
+            .preview
+            .markdown
+            .session
+            .layout
+            .as_ref()
+            .unwrap()
+            .column_bounds()
+            .0;
+        (area.right() - 32.0 - left).floor()
+    };
+
+    app.config.markdown_content_width_percent = Some(50);
+    settle(&mut app);
+    let expected = (area.w * 0.5 - 64.0).max(200.0).min(room(&app));
+    assert_eq!(text_width(&app), expected);
+    assert!(app.menu_checked(MenuCommand::ContentWidthCustom));
+    assert!(!app.menu_checked(MenuCommand::ContentWidth(None)));
+
+    // 同时设了固定像素时，像素优先于百分比（`markdown_content_width_in` 的既有顺序）。
+    app.config.markdown_content_width = Some(640);
+    settle(&mut app);
+    assert_eq!(text_width(&app), 640.0_f32.min(room(&app)));
+
+    app.config.markdown_content_width = None;
+    app.config.markdown_content_width_percent = None;
+    settle(&mut app);
+    assert_eq!(text_width(&app), MAX_WIDTH);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 #[ignore = "manual light/dark writing layout comparison"]
 fn shoot_writing_page() {

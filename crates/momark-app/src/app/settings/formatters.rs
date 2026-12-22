@@ -110,6 +110,7 @@ impl App {
             Setting::ContentWidth => {
                 return Cow::Owned(content_width_label(
                     self.config.markdown_content_width,
+                    self.config.markdown_content_width_percent,
                     self.config.markdown_text_width,
                 ));
             }

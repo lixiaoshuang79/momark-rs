@@ -253,6 +253,7 @@ impl App {
     /// 设置 Markdown 编辑窗口内容宽度并写回配置；`None` 表示自动（跟随主题）。
     pub(in crate::app) fn set_markdown_content_width(&mut self, value: Option<u16>) {
         self.config.markdown_content_width = value;
+        self.config.markdown_content_width_percent = None;
         self.config.markdown_text_width = None;
         self.save_config();
         self.request_redraw();
@@ -261,6 +262,7 @@ impl App {
     /// 将 Markdown 编辑窗口内容宽度设为全宽（100%）并写回配置。
     pub(in crate::app) fn set_markdown_content_width_full(&mut self) {
         self.config.markdown_content_width = None;
+        self.config.markdown_content_width_percent = None;
         self.config.markdown_text_width = Some(momark_config::TextWidth::Full);
         self.save_config();
         self.request_redraw();

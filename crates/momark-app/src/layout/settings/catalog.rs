@@ -194,8 +194,12 @@ pub fn content_width_full_label() -> String {
 }
 
 /// 格式化内容宽度选项的显示文本。
+///
+/// `percent` 是正文宽度百分比（1.x 的 `editorLineWidth: "N%"`），仅在 `px` 未设置时生效，
+/// 优先级低于 `px`、高于 `text_width`——与 [`App::markdown_content_width_in`] 的取值顺序一致。
 pub fn content_width_label(
     px: Option<u16>,
+    percent: Option<u8>,
     text_width: Option<momark_config::TextWidth>,
 ) -> String {
     match px {
@@ -206,10 +210,13 @@ pub fn content_width_label(
                 None => formatted,
             }
         }
-        None => match text_width {
-            Some(momark_config::TextWidth::Full) => content_width_full_label(),
-            Some(choice) => text_width_label(choice).to_owned(),
-            None => t!("settings-follow-theme").to_owned(),
+        None => match percent {
+            Some(pct) => format!("{pct}%"),
+            None => match text_width {
+                Some(momark_config::TextWidth::Full) => content_width_full_label(),
+                Some(choice) => text_width_label(choice).to_owned(),
+                None => t!("settings-follow-theme").to_owned(),
+            },
         },
     }
 }

@@ -41,6 +41,11 @@ impl App {
                 .markdown_content_width
                 .map(|w| w.to_string())
                 .or_else(|| {
+                    self.config
+                        .markdown_content_width_percent
+                        .map(|pct| format!("{pct}%"))
+                })
+                .or_else(|| {
                     (self.config.markdown_text_width != Some(momark_config::TextWidth::Full))
                         .then(|| format!("{:.0}", self.markdown_content_width()))
                 }),
@@ -107,7 +112,20 @@ impl App {
             }
             Setting::ContentWidth => {
                 if let Some(text) = value {
-                    if let Some(parsed) = parse_setting_number(text, "px") {
+                    if text.trim().ends_with('%') {
+                        if let Some(parsed) = parse_setting_number(text, "%") {
+                            let clamped = parsed
+                                .clamp(
+                                    *Config::CONTENT_WIDTH_PERCENT_RANGE.start(),
+                                    *Config::CONTENT_WIDTH_PERCENT_RANGE.end(),
+                                )
+                                .round() as u8;
+                            self.config.markdown_content_width = None;
+                            self.config.markdown_content_width_percent = Some(clamped);
+                            self.config.markdown_text_width = None;
+                            self.save_config();
+                        }
+                    } else if let Some(parsed) = parse_setting_number(text, "px") {
                         let clamped = parsed
                             .clamp(
                                 *Config::CONTENT_WIDTH_RANGE.start(),

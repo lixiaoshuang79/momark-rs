@@ -1287,6 +1287,7 @@ impl App {
             }
             MenuCommand::ContentWidth(None) => {
                 self.config.markdown_content_width.is_none()
+                    && self.config.markdown_content_width_percent.is_none()
                     && self.config.markdown_text_width != Some(momark_config::TextWidth::Full)
             }
             MenuCommand::ContentWidth(Some(i)) => {
@@ -1295,12 +1296,15 @@ impl App {
             }
             MenuCommand::ContentWidthFull => {
                 self.config.markdown_content_width.is_none()
+                    && self.config.markdown_content_width_percent.is_none()
                     && self.config.markdown_text_width == Some(momark_config::TextWidth::Full)
             }
-            MenuCommand::ContentWidthCustom => self
-                .config
-                .markdown_content_width
-                .is_some_and(|v| !crate::layout::CONTENT_WIDTH_OPTIONS.contains(&v)),
+            MenuCommand::ContentWidthCustom => {
+                self.config
+                    .markdown_content_width
+                    .is_some_and(|v| !crate::layout::CONTENT_WIDTH_OPTIONS.contains(&v))
+                    || self.config.markdown_content_width_percent.is_some()
+            }
             MenuCommand::ParagraphSpacing(None) => self.config.markdown_paragraph_spacing.is_none(),
             MenuCommand::ParagraphSpacing(Some(i)) => crate::layout::PARAGRAPH_SPACING_OPTIONS
                 .get(i)

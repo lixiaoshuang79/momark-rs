@@ -373,7 +373,7 @@ fn appearance_page_has_theme_fonts_and_typography_sections() {
     assert!(layout.row(Setting::MarkdownFontSize).is_some());
     assert_eq!(
         Setting::ContentWidth.description(),
-        Some("只影响编辑窗口，不影响导出的文件。")
+        Some("自定义里可以输入像素（如 800px）或百分比（如 85%）。")
     );
 
     assert_eq!(app.theme_dropdown_label(false), "墨记 · 浅色");
@@ -518,6 +518,65 @@ fn appearance_page_has_theme_fonts_and_typography_sections() {
     app.settings_commit_field();
     assert_eq!(app.config.markdown_content_width, Some(800));
     assert_eq!(app.markdown_content_width(), 800.0);
+
+    // 百分比入口（1.x 的 `editorLineWidth: "N%"`）：自定义框接受带 % 的输入，写入
+    // markdown_content_width_percent 并清空固定像素与预设档位，互斥关系与像素档位一致。
+    // 上一步刚把自定义框设成 800px（不在任何预设档位内），「自定义」本就应勾选。
+    app.settings_open_menu(Setting::ContentWidth);
+    assert!(app.menu_checked(MenuCommand::ContentWidthCustom));
+    app.run_menu_command(MenuCommand::ContentWidthCustom);
+    app.edit_field(|f| {
+        f.select_all();
+        f.insert("85%")
+    });
+    app.settings_commit_field();
+    assert_eq!(app.config.markdown_content_width, None);
+    assert_eq!(app.config.markdown_content_width_percent, Some(85));
+    assert_eq!(app.config.markdown_text_width, None);
+    assert_eq!(app.settings_popup_label(Setting::ContentWidth), "85%");
+    app.settings_open_menu(Setting::ContentWidth);
+    assert!(!app.menu_checked(MenuCommand::ContentWidth(None)));
+    assert!(!app.menu_checked(MenuCommand::ContentWidthFull));
+    assert!(app.menu_checked(MenuCommand::ContentWidthCustom));
+
+    // 超出范围的百分比钳到 20..=100；选回预设档位要清掉百分比，否则百分比仍会压过
+    // 「跟随主题」「全宽」的选择（appearance.rs 的生效优先级：px > percent > 主题/预设）。
+    app.settings_open_menu(Setting::ContentWidth);
+    app.run_menu_command(MenuCommand::ContentWidthCustom);
+    app.edit_field(|f| {
+        f.select_all();
+        f.insert("5%")
+    });
+    app.settings_commit_field();
+    assert_eq!(app.config.markdown_content_width_percent, Some(20));
+    app.settings_open_menu(Setting::ContentWidth);
+    app.run_menu_command(MenuCommand::ContentWidth(None));
+    assert_eq!(app.config.markdown_content_width_percent, None);
+    app.settings_open_menu(Setting::ContentWidth);
+    app.run_menu_command(MenuCommand::ContentWidthCustom);
+    app.edit_field(|f| {
+        f.select_all();
+        f.insert("150%")
+    });
+    app.settings_commit_field();
+    assert_eq!(app.config.markdown_content_width_percent, Some(100));
+    app.settings_open_menu(Setting::ContentWidth);
+    app.run_menu_command(MenuCommand::ContentWidthFull);
+    assert_eq!(app.config.markdown_content_width_percent, None);
+    assert_eq!(
+        app.config.markdown_text_width,
+        Some(momark_config::TextWidth::Full)
+    );
+    app.settings_open_menu(Setting::ContentWidth);
+    app.run_menu_command(MenuCommand::ContentWidthCustom);
+    app.edit_field(|f| {
+        f.select_all();
+        f.insert("640")
+    });
+    app.settings_commit_field();
+    assert_eq!(app.config.markdown_content_width, Some(640));
+    assert_eq!(app.config.markdown_content_width_percent, None);
+    assert_eq!(app.config.markdown_text_width, None);
 
     app.settings_open_menu(Setting::ParagraphSpacing);
     assert!(app.menu_checked(MenuCommand::ParagraphSpacing(None)));
