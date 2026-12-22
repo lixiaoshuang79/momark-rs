@@ -418,14 +418,13 @@ impl App {
             fx,
         });
         self.focus = crate::app::Focus::AnnotationNote;
+        // 1.x `annotationStore.REVEAL()`：引擎一发出「标注请求」事件就让右栏背后对齐标注档
+        // 并展开——跟卡片浮在选区下方同时发生，不是等保存后才切；卡片收起时面板已经候在那。
+        self.reveal_right_panel_tab(crate::app::right_panel::PanelTab::Annotations);
         if anchor.is_some() {
-            // 1.x：选区下方弹出标注卡片，不打开右栏。
+            // 1.x：选区下方弹出标注卡片，不借道右栏输入框，但右栏仍已切到标注档（见上）。
             self.request_redraw();
             return;
-        }
-        self.show_right_panel_tab(crate::app::right_panel::PanelTab::Annotations);
-        if !self.right_panel.open {
-            self.toggle_right_panel();
         }
         self.request_redraw();
     }

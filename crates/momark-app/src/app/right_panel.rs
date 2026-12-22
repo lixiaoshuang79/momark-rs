@@ -701,6 +701,27 @@ impl App {
         }
         self.request_redraw();
     }
+
+    /// 把右栏切到 `tab` 并确保展开，不判断「已在这一档且打开」——那是
+    /// [`App::show_right_panel_tab`] 专属的按钮收起语义。1.x `annotationStore.REVEAL()`：
+    /// 工具条「标注」按钮哪怕卡片浮在选区下方创建（不借道右栏输入），也要让右栏背后对齐
+    /// 标注档，卡片收起时面板已经候在那；若用 `show_right_panel_tab` 替代，右栏已开在标注
+    /// 档时会被当成「再点一次」收起，适得其反。
+    pub(in crate::app) fn reveal_right_panel_tab(&mut self, tab: PanelTab) {
+        let provided = match tab {
+            PanelTab::Web => self.browser_plugin_on(),
+            PanelTab::Doc => true,
+            PanelTab::Annotations => self.plugins.enabled(crate::app::plugins::ANNOTATIONS),
+        };
+        if !provided {
+            return;
+        }
+        self.right_panel.tab = tab;
+        if !self.right_panel.open {
+            self.toggle_right_panel();
+        }
+        self.request_redraw();
+    }
 }
 
 impl App {

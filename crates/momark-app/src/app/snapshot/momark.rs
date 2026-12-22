@@ -480,7 +480,14 @@ fn momark_annotation_card_floats_under_the_selection_and_saves_a_phrase() {
     app.set_preview_mode(PreviewMode::Preview);
     paint(&mut app);
     app.run_selection_tool(crate::app::preview::markdown::toolbar::Tool::Annotate);
-    assert!(!app.right_panel.open, "1.x 不打开右栏");
+    // 1.x `muya-annotation-request` → `annotationStore.REVEAL()`：卡片浮在选区下方创建的
+    // 同时，右栏背后也已切到标注档并展开（不等保存后才切，卡片收起时面板已经候在那）。
+    assert!(app.right_panel.open, "1.x 创建时也展开右栏");
+    assert_eq!(
+        app.right_panel.tab,
+        crate::app::right_panel::PanelTab::Annotations,
+        "1.x 切到标注档"
+    );
     assert_eq!(app.focus, Focus::AnnotationNote);
     let anchor = {
         let rope = app.editor.active().unwrap().text().rope().unwrap();
