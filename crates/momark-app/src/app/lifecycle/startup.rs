@@ -93,6 +93,7 @@ impl App {
             themes: crate::theme::registry::ThemeRegistry::new(proxy.as_ref()),
             extensions: crate::extensions::ExtensionRegistry::default(),
             plugins: crate::app::plugins::PluginHost::default(),
+            plugins_rev: 0,
             right_panel: Default::default(),
             annotations: Default::default(),
             fonts,

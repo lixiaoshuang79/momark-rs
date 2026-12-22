@@ -371,6 +371,56 @@ fn native_settings_fill_their_own_window_and_share_config_without_a_workspace() 
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// 「设置」是独立窗口（独立 `App`、独立插件宿主）：在设置的「插件」页把「浏览器」插件关掉后，
+/// 其他窗口（含编辑窗口）处理完这一轮事件后要跟着刷新插件状态——不然编辑窗口右栏头部仍会
+/// 显示已关闭插件的页签（真实用户反馈的 bug：关掉浏览器插件，右栏仍有「网页」页签）。
+#[test]
+fn turning_off_a_plugin_in_settings_syncs_to_other_windows() {
+    let (mut momark, a, b, dir) = two_windows("plugins-cross-window");
+    momark.app(a).right_panel.tab = crate::app::right_panel::PanelTab::Web;
+    momark.app(a).right_panel.open = true;
+    assert!(momark.app(a).browser_plugin_on(), "默认启用");
+
+    let settings = momark.settings_for_test(a, Some(crate::layout::SettingsPage::Extensions));
+    settings.frame.renderer = blank_app(false).frame.renderer.take();
+    paint(settings);
+    let index = settings
+        .plugins
+        .infos
+        .iter()
+        .position(|p| p.id == crate::app::plugins::BROWSER)
+        .expect("浏览器插件在列表里");
+    click_part(settings, SettingsPart::ExtensionToggle(index));
+    paint(settings);
+    assert!(!settings.plugins.enabled(crate::app::plugins::BROWSER));
+
+    // 处理完这一轮事件：editor 窗口（a、b）都要跟着刷新，不止设置窗口自己。
+    momark.settle_for_test();
+    for key in [a, b] {
+        let editor = momark.app(key);
+        assert!(
+            !editor.browser_plugin_on(),
+            "编辑窗口也要知道浏览器插件被关掉了"
+        );
+    }
+
+    // 右栏头部不再把「网页」页签画出来，并且已经停在的 Web 档会被换到「文档」。
+    let editor = momark.app(a);
+    paint(editor);
+    assert_eq!(editor.right_panel.tab, crate::app::right_panel::PanelTab::Doc);
+    assert!(
+        !editor
+            .hits
+            .right_panel
+            .iter()
+            .any(|(_, h)| matches!(h, crate::app::right_panel::PanelHit::Segment(
+                crate::app::right_panel::PanelTab::Web
+            ))),
+        "右栏头部不应该再有「网页」页签"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 #[test]
 fn detach_window_preserves_settings_state_for_wayland_recreation() {
     let (mut momark, a, _, dir) = two_windows("settings-detach");

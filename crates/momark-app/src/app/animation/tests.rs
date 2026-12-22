@@ -81,3 +81,24 @@ fn a_reversed_clock_continues_from_the_current_position() {
         assert_eq!(back.duration(), duration);
     }
 }
+
+/// 点标签切换的正文入场动画只套在触发切换的那个窗格上：`with_pane` 会把其他窗格（如右栏
+/// 停靠文档）临时换成「当前」复用同一套绘制代码，不按窗格过滤的话，那些窗格会被一起套上
+/// 这段入场动画——曾经的真实 bug，切左侧标签时右栏分屏的文档也跟着闪动一下。
+#[test]
+fn tab_enter_pose_only_applies_to_the_pane_that_triggered_the_switch() {
+    let left = momark_editor::PaneId(1);
+    let right = momark_editor::PaneId(2);
+    let motion = Some((left, 1.0, Clock::frozen(Duration::from_millis(60), TAB_ENTER_SLIDE)));
+
+    assert!(tab_enter_pose(motion, left).is_some(), "触发窗格本身要有姿态");
+    assert_eq!(
+        tab_enter_pose(motion, right),
+        None,
+        "`with_pane` 换上来绘制的其他窗格不应该被套上这段动画"
+    );
+    assert_eq!(tab_enter_pose(None, left), None, "没有动画时两边都没有姿态");
+
+    let done = Some((left, 1.0, Clock::frozen(TAB_ENTER_SLIDE, TAB_ENTER_SLIDE)));
+    assert_eq!(tab_enter_pose(done, left), None, "动画结束后不再有姿态");
+}

@@ -219,7 +219,11 @@ impl App {
     }
 
     /// 插件开关变化后调用：同步各子系统，必要时重新解析当前文档。
-    pub(in crate::app) fn apply_plugin_states(&mut self) {
+    ///
+    /// `pub(crate)`（而不是只在 `app` 模块内）：设置是独立窗口（独立 `App`），
+    /// `crate::momark::Momark::sync_plugins` 要在别的窗口插件状态变了之后，跨窗口调用这个
+    /// 函数让其他窗口也应用新状态。
+    pub(crate) fn apply_plugin_states(&mut self) {
         let html = self.plugins.enabled(HTML_EMBED);
         if momark_preview::markdown::embed::html_enabled() != html {
             momark_preview::markdown::embed::set_html_enabled(html);
@@ -302,6 +306,9 @@ impl App {
             Ok(message) => {
                 self.sync_extensions();
                 self.apply_plugin_states();
+                // 设置是独立窗口：标一下版本号，让 `Momark::sync_plugins` 把这次开关/授权/
+                // 回退/卸载广播给其他窗口（含编辑窗口），它们各自重新从磁盘读一遍插件状态。
+                self.plugins_rev = self.plugins_rev.wrapping_add(1);
                 if !message.is_empty() {
                     self.notify(crate::app::NoticeKind::Done, message);
                 }

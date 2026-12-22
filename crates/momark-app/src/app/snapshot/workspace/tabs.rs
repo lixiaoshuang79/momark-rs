@@ -1240,3 +1240,65 @@ fn momark_tab_dragged_to_the_right_edge_opens_in_a_right_split() {
     assert!(app.editor.panes.is_split(), "在右侧分屏打开");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// 右栏已经开着（里面停靠着另一篇文档）时，把标签拖进右栏区域松手同样要在右栏分屏打开——
+/// 用户真机反馈的场景：之前 `right_split_drop` 在松手时读的是已被 [`App::finish_tab_drag`]
+/// 先 `take()` 清空的 `self.tabs.drag`，恒为 `None`，松手后右栏毫无反应。
+#[test]
+fn momark_tab_dragged_into_an_already_open_right_panel_opens_there() {
+    let dir = search_folder("tabs-right-panel-open");
+    std::fs::write(dir.join("a.md"), "# A\n").unwrap();
+    std::fs::write(dir.join("b.md"), "# B\n").unwrap();
+    std::fs::write(dir.join("c.md"), "# C\n").unwrap();
+    let mut app = app_with(&dir, false);
+    app.ui_tokens.is_momark = true;
+    app.open_path(&dir.join("a.md"));
+    app.open_path(&dir.join("b.md"));
+    app.state.recent_files = vec![dir.join("c.md")];
+    app.run_action(crate::keymap::Action::RightPanelDoc);
+    app.right_panel.motion = None;
+    app.relayout();
+    paint(&mut app);
+    app.click_right_panel(crate::app::right_panel::PanelHit::DocRecent(0));
+    app.right_panel.motion = None;
+    app.relayout();
+    paint(&mut app);
+    assert!(app.right_panel.open, "右栏已经开着，停靠着 c.md");
+    assert!(app.editor.docked_doc().is_some());
+    // 焦点回到左侧主窗格，才能点左侧标签栏里的 a.md。
+    let main = app.editor.panes.tree.panes()[0];
+    app.focus_pane(main);
+    paint(&mut app);
+
+    // 拖着标签栏里的 a.md，松手点落在右栏（而不是收起时窗口右缘的投放条）内。
+    let (x, y) = tab_point(&app, 0);
+    app.on_mouse_move(x, y);
+    app.on_mouse_down(MouseButton::Left);
+    app.on_mouse_move(x, y + 120.0);
+    let (zone, path) = app.right_split_drop().expect("右栏本身就是投放区");
+    assert!(path.ends_with("a.md"));
+    let panel = app.layout.right_panel_visible;
+    assert!(
+        zone.x >= panel.x && zone.right() <= panel.right(),
+        "投放区应落在右栏矩形内，而不是窗口右缘的投放条"
+    );
+    let (zx, zy) = (zone.x + zone.w / 2.0, zone.y + zone.h / 2.0);
+    app.on_mouse_move(zx, zy);
+    paint(&mut app);
+    app.on_mouse_up(MouseButton::Left);
+
+    assert!(app.right_panel.open);
+    let a_canonical = momark_editor::canonical_path(&dir.join("a.md"));
+    let a_id = app
+        .editor
+        .documents
+        .iter()
+        .find(|d| d.path.as_deref() == Some(a_canonical.as_path()))
+        .map(|d| d.id);
+    assert_eq!(
+        app.editor.docked_doc(),
+        a_id,
+        "拖进右栏的 a.md 顶替了原来停靠的 c.md"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

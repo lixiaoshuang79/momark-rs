@@ -96,14 +96,18 @@ impl App {
             self.tabs.anchor = Some(id);
         }
         // 1.x：只有点击标签切换时正文左右回弹入场；新标签在右边时从右滑入，否则从左。
+        // 记下当前窗格：`tab_enter` 是 `App` 级全局状态，`with_pane` 会把其他窗格（如右栏
+        // 停靠文档）临时换成「当前」复用同一套绘制代码，不记窗格的话那些窗格会被一起套上
+        // 这个入场动画（曾经的真实 bug：切左侧标签时右栏分屏的文档也跟着闪动一下）。
         if self.ui_tokens.is_momark
             && let Some(active) = self.editor.active
             && active != index
         {
             let sign = if index > active { 1.0 } else { -1.0 };
+            let pane = self.editor.panes.focused;
             self.motion.tab_enter = self
                 .clock(crate::app::animation::TAB_ENTER_SLIDE)
-                .map(|clock| (sign, clock));
+                .map(|clock| (pane, sign, clock));
         }
         self.activate_tab(index);
         let Some(hit) = self.hits.tabs.iter().find(|h| h.index == index) else {
@@ -175,11 +179,23 @@ impl App {
 
     /// 墨记：拖出标签栏的单个已保存文档可以放进右侧分屏。返回投放区与文档路径：右栏开着时是
     /// 右栏（内缩 6），收起时是窗口右缘 84 宽的投放条（1.x `.split-drop-zone`）。
+    ///
+    /// 读当前 [`Tabs::drag`](super::Tabs::drag)；松开时该状态已被 [`Self::finish_tab_drag`]
+    /// 取走清空，要在那之后判断投放区须改用 [`Self::right_split_drop_for`] 传入取出的那份。
     pub(crate) fn right_split_drop(&self) -> Option<(momark_render::Rect, std::path::PathBuf)> {
-        if !self.ui_tokens.is_momark {
+        let drag = self.tabs.drag?;
+        self.right_split_drop_for(drag)
+    }
+
+    /// [`Self::right_split_drop`] 的核心逻辑，显式接收一份拖拽状态而不是读
+    /// `self.tabs.drag`——松开时那份状态已被取走置空，只能靠调用方传入取出的本地副本。
+    fn right_split_drop_for(
+        &self,
+        drag: TabDrag,
+    ) -> Option<(momark_render::Rect, std::path::PathBuf)> {
+        if !self.ui_tokens.is_momark || !drag.moving || !drag.outside {
             return None;
         }
-        let drag = self.tabs.drag.filter(|d| d.moving && d.outside)?;
         let docs = self.dragged_block(drag);
         if docs.len() != 1 {
             return None;
@@ -243,15 +259,6 @@ impl App {
             let docs = self.dragged_block(drag);
             let copy = self.pointer.modifiers.alt_key();
             self.panes.drop = None;
-            if drop_allowed
-                && let Some((zone, path)) = self.right_split_drop()
-                && zone.contains(self.pointer.mouse.0, self.pointer.mouse.1)
-            {
-                // 墨记 1.x：标签拖进右栏（或面板收起时窗口右缘的投放条）→ 在右栏文档档打开。
-                self.open_in_right_split_from_tab(&path);
-                self.request_redraw();
-                return;
-            }
             if drop_allowed {
                 let (x, y) = self.pointer.mouse;
                 if docs.len() == 1
@@ -266,6 +273,18 @@ impl App {
                     self.pick_in_directory(crate::app::Pick::SaveAs(drag.id), Some(dir));
                 } else if let Some((drop, _)) = self.tab_drop_at(&docs, self.pointer.mouse, copy) {
                     self.drop_tabs(&docs, drag.id, drop, copy);
+                } else if let Some((zone, path)) = self.right_split_drop_for(drag)
+                    && zone.contains(x, y)
+                {
+                    // 墨记 1.x：标签拖进右栏（或面板收起时窗口右缘的投放条）→ 在右栏文档档打开。
+                    // 必须排在 `tab_drop_at` 之后检查：面板收起时这条 84px 的投放带贴着窗口
+                    // 右缘，与普通编辑区右边缘拖出分屏的落点重叠（两者都在窗口最右侧附近），
+                    // `tab_drop_at` 命中真实窗格时优先按那个窗格的边缘/移动处理，这条窗口级的
+                    // 投放带只在光标之下没有窗格可落（如面板已经开着时，停靠窗格本就不参与
+                    // `tab_drop_at`）时才生效。
+                    self.open_in_right_split_from_tab(&path);
+                    self.request_redraw();
+                    return;
                 } else if let Some(from) = self.link.key {
                     let screen = self.screen_point((x, y));
                     if let Some(pos) = screen

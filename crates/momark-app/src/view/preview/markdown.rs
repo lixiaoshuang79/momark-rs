@@ -52,7 +52,11 @@ const TABLE_FADE: f32 = 24.0;
 pub(in crate::view) fn draw(app: &mut App, frame: &mut Frame<'_>, area: Rect) {
     draw_content(app, frame, area);
     // 墨记主题点击标签切换后的正文入场：整块内容横向滑入并回弹，底色不动、裁剪在编辑区内。
-    if let Some((dx, opacity)) = crate::app::animation::tab_enter_pose(app.motion.tab_enter) {
+    // 只在触发切换的那个窗格上播放——`app.editor.panes.focused` 在 `with_pane` 换上其他
+    // 窗格（如右栏停靠文档）绘制期间会临时变成那个窗格，`tab_enter_pose` 据此排除它们。
+    let pane = app.editor.panes.focused;
+    if let Some((dx, opacity)) = crate::app::animation::tab_enter_pose(app.motion.tab_enter, pane)
+    {
         let shot = frame.snapshot(area);
         frame.rect(area, app.palette.editor_bg);
         frame.blend_snapshot_transformed(

@@ -848,6 +848,10 @@ pub struct App {
     pub(crate) extensions: crate::extensions::ExtensionRegistry,
     /// 墨记：插件宿主（内置官方插件与外部插件的状态）。
     pub(crate) plugins: plugins::PluginHost,
+    /// 插件状态的修订号：成功开关/授权/回退/卸载一次插件就加一，用于同步到其他窗口——设置是
+    /// 独立窗口（独立 `App`、独立 `PluginHost`），不跨窗口广播的话，别的窗口（含编辑窗口）
+    /// 不会知道插件被关掉了，右栏头部仍会画着已关闭插件的页签。
+    pub(crate) plugins_rev: u64,
     /// 墨记「标注」插件的宿主状态。
     pub(crate) annotations: annotations::AnnotationsHost,
     /// 墨记右栏（网页 / 标注）。

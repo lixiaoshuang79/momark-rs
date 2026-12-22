@@ -302,6 +302,9 @@ struct Slot {
     config_rev: u64,
     /// 上次看到的随机预览主题版本（[`App::theme_preview_rev`]）：变了则同步到其他窗口。
     preview_theme_rev: u64,
+    /// 上次看到的插件状态版本（[`App::plugins_rev`]）：变了就是这个窗口开关/安装过插件，
+    /// 让其他窗口（含编辑窗口）重新从磁盘读一遍插件状态。
+    plugins_rev: u64,
 }
 
 /// ⌘Q 退出全部窗口的进度：正在问的窗口，和还没问的。
@@ -449,11 +452,13 @@ impl Momark {
         self.active.get_or_insert(key);
         let config_rev = app.store.config_rev;
         let preview_theme_rev = app.theme_preview_rev;
+        let plugins_rev = app.plugins_rev;
         self.windows.push(Slot {
             key,
             app,
             config_rev,
             preview_theme_rev,
+            plugins_rev,
         });
         self.refresh_shared();
     }
@@ -515,6 +520,7 @@ impl Momark {
     fn settle(&mut self) -> (Vec<Request>, bool) {
         self.sync_config();
         self.sync_preview_theme();
+        self.sync_plugins();
         if let Some(slot) = &self.settings
             && slot.app.window.hidden
         {
@@ -583,6 +589,32 @@ impl Momark {
                 slot.app.adopt_theme_preview(preview.clone());
             }
             slot.preview_theme_rev = slot.app.theme_preview_rev;
+        }
+    }
+
+    /// 某个窗口开关、授权、回退或卸载过插件（[`App::plugins_rev`] 变了）：让其他窗口（含
+    /// 编辑窗口）重新从磁盘读一遍插件状态。
+    ///
+    /// 插件和「设置」一样是独立窗口、独立 `PluginHost`——不这样做的话，在设置里关掉某个插件
+    /// 后，编辑窗口内存里的开关状态不会变，右栏头部仍会画着已经关闭的插件页签（如「网页」）。
+    /// 和配置、主题预览不同，插件状态已经由改动方的 `Manager::save()` 落盘，这里不需要克隆
+    /// 内存状态发给其他窗口，只需要让它们各自重新加载。
+    fn sync_plugins(&mut self) {
+        let Some(from) = self
+            .windows
+            .iter()
+            .chain(&self.settings)
+            .find(|s| s.app.plugins_rev != s.plugins_rev)
+        else {
+            return;
+        };
+        let key = from.key;
+        for slot in self.windows.iter_mut().chain(&mut self.settings) {
+            if slot.key != key {
+                slot.app.sync_extensions();
+                slot.app.apply_plugin_states();
+            }
+            slot.plugins_rev = slot.app.plugins_rev;
         }
     }
 
@@ -1349,6 +1381,7 @@ impl Momark {
                 key,
                 config_rev: app.store.config_rev,
                 preview_theme_rev: app.theme_preview_rev,
+                plugins_rev: app.plugins_rev,
                 app,
             });
         }

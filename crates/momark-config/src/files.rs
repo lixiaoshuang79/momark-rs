@@ -128,12 +128,31 @@ pub fn state_dir() -> Option<PathBuf> {
     portable_dir().or_else(user_state_dir)
 }
 
+/// 测试专用配置目录覆盖；由 [`set_test_config_dir`] 写入，由 [`user_config_dir`] 读取。
+#[cfg(not(target_arch = "wasm32"))]
+static TEST_CONFIG_DIR: OnceLock<PathBuf> = OnceLock::new();
+
+/// 测试专用：把配置目录钉死在给定路径，不再触达真实的用户配置目录。
+///
+/// 供测试套件（见 `momark-app` 的 `blank_app`）在构造第一个离屏界面前调用一次：`App::new`
+/// 会用真实的 [`user_config_dir`] 读写插件开关、最近打开记录等状态，不隔离的话 `cargo test`
+/// 会悄悄改写开发者本机真实安装的这些状态。用 [`OnceLock`] 而非环境变量，因为
+/// `std::env::set_var` 在本工作区被 `unsafe-code` 的 deny 规则挡住。只设置一次：重复调用
+/// （测试二进制里多个用例各自调一次也没关系）忽略，不会 panic 也不会被覆盖。
+#[cfg(not(target_arch = "wasm32"))]
+pub fn set_test_config_dir(dir: PathBuf) {
+    let _ = TEST_CONFIG_DIR.set(dir);
+}
+
 /// 返回用户目录中 momark 的配置目录，不考虑便携版；无法确定用户目录时返回 `None`。
 pub(crate) fn user_config_dir() -> Option<PathBuf> {
     #[cfg(target_arch = "wasm32")]
     return Some(PathBuf::from("/.config/momark"));
     #[cfg(not(target_arch = "wasm32"))]
     {
+        if let Some(dir) = TEST_CONFIG_DIR.get() {
+            return Some(dir.clone());
+        }
         let home = || std::env::var_os("HOME").map(PathBuf::from);
 
         if cfg!(target_os = "macos") {
@@ -155,6 +174,7 @@ pub(crate) fn user_config_dir() -> Option<PathBuf> {
         }
     }
 }
+
 
 /// 返回用户目录中各程序存放配置的目录，即 momark 的配置目录的上一级（如 macOS 上的
 /// `~/Library/Application Support`）；无法确定用户目录时返回 `None`。

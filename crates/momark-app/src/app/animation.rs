@@ -504,7 +504,7 @@ impl App {
             || self.overlays.picker.places_in.is_some()
             || self.overlays.picker.places_out.is_some()
             || self.notice.entering.is_some()
-            || self.motion.tab_enter.is_some_and(|(_, c)| !c.done())
+            || self.motion.tab_enter.is_some_and(|(_, _, c)| !c.done())
             || self.motion.tweens.animating()
             || self
                 .right_panel
@@ -700,8 +700,13 @@ pub(crate) struct Motions {
     /// 差异标签中未改动内容折叠、展开的过渡。
     pub(crate) diff_fold: Option<diff::DiffFoldMotion>,
     /// 墨记主题点击标签切换时正文的左右回弹入场（1.x `useEditorEnterMotion`）：
-    /// （方向，右侧新标签为 1、左侧为 -1；时钟）。
-    pub(crate) tab_enter: Option<(f32, Clock)>,
+    /// （触发切换的窗格、方向，右侧新标签为 1、左侧为 -1；时钟）。
+    ///
+    /// 记下窗格是因为本字段是 `App` 级全局状态，而 [`crate::app::workspace::with_pane`] 会
+    /// 临时把其他窗格（如右栏停靠文档）换成「当前」去复用同一套绘制代码——不记窗格的话，右栏
+    /// 停靠文档会跟着左侧切标签一起播放这个入场动画（曾经的真实 bug：切左侧标签时右栏分屏的
+    /// 文档也跟着闪动一下）。[`tab_enter_pose`] 的调用方必须先核对窗格一致再取用这个姿态。
+    pub(crate) tab_enter: Option<(momark_editor::PaneId, f32, Clock)>,
     /// 墨记主题的属性过渡（悬停底色、标题轨横线伸缩等，见 [`tween`]）。
     pub(crate) tweens: tween::Tweens,
     /// 最近一次绘制的窗口内菜单（及是否为工作区菜单），菜单关闭后据此画出场残影。
@@ -739,9 +744,14 @@ const TAB_ENTER_FADE: f32 = 220.0;
 /// 1.x `useEditorEnterMotion` 的滑入行程（逻辑像素）。
 const TAB_ENTER_DISTANCE: f32 = 32.0;
 
-/// 返回正文入场途中的（横向偏移，不透明度）；动画已结束时为 `None`。
-pub(crate) fn tab_enter_pose(motion: Option<(f32, Clock)>) -> Option<(f32, f32)> {
-    let (sign, clock) = motion.filter(|(_, c)| !c.done())?;
+/// 返回正文入场途中的（横向偏移，不透明度）；动画已结束，或 `pane` 不是触发切换的那个窗格
+/// 时为 `None`（见 [`Motion::tab_enter`] 的字段文档：避免套到被 `with_pane` 换上来绘制的
+/// 其他窗格，如右栏停靠文档）。
+pub(crate) fn tab_enter_pose(
+    motion: Option<(momark_editor::PaneId, f32, Clock)>,
+    pane: momark_editor::PaneId,
+) -> Option<(f32, f32)> {
+    let (_, sign, clock) = motion.filter(|(p, _, c)| *p == pane && !c.done())?;
     let t = clock.linear();
     // iOS 弹窗式回弹：`cubic-bezier(0.34, 1.75, 0.64, 1)`，越过终点约 18% 再回正。
     let slide = crate::theme::CubicBezier::new(0.34, 1.75, 0.64, 1.0).sample(t);

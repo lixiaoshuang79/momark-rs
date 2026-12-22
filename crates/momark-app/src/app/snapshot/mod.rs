@@ -130,8 +130,20 @@ pub(crate) fn use_momark_typography(app: &mut App) {
     app.apply_theme(choice);
 }
 
+/// 测试隔离：把插件、主题、最近文档等状态指到本进程专属的临时目录，不碰开发者本机真实的
+/// `~/Library/Application Support/momark`。`App::new` 会用真实的 [`momark_config::files`]
+/// 读写插件开关等状态——不隔离的话，`cargo test` 曾经把本机真实插件状态（如浏览器插件的
+/// 启用开关）悄悄改写掉，表现为正在运行的应用窗口莫名其妙地变了设置。`OnceLock` 只能设置
+/// 一次，天然幂等：多次调用不出错也不会中途换目录。
+fn ensure_test_config_isolation() {
+    let dir = std::env::temp_dir().join(format!("momark-test-config-{}", std::process::id()));
+    momark_config::files::set_test_config_dir(dir);
+}
+
+
 /// 创建刚启动时的离屏界面：没有打开的目录，没有标签，没有历史记录。
 fn blank_app(dark: bool) -> App {
+    ensure_test_config_isolation();
     let palette = Palette::for_dark(dark);
     let mut app = App::new(
         Editor::default(),
