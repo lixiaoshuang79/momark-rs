@@ -457,23 +457,33 @@ impl App {
     }
 
     /// 墨记左侧标题轨纵向最大滚动距离（逻辑像素）。
+    ///
+    /// 行高、标题行高度取绘制时用的同一组过渡（见 `view::workspace::heading_rail` 的
+    /// `hr-head-h` / `hr-row-h`）当前值，滚动范围才不会在切换常驻的途中突然跳变。
     pub(crate) fn heading_rail_max_scroll(&self) -> f32 {
         let rail = self.layout.heading_rail;
         let count = self.panels.outline.items.len();
         if rail.h <= 0.0 || count == 0 {
             return 0.0;
         }
-        if self.heading_rail_progress() >= 0.35 {
-            let head_h = 30.0;
-            let list_h = (rail.h - head_h - 12.0).max(0.0);
-            let content_h = count as f32 * 28.0;
-            (content_h - list_h).max(0.0)
-        } else {
-            let list_h = (rail.h - 18.0 - 24.0).max(0.0);
-            let pitch = (list_h / count as f32).clamp(5.0, 12.0);
-            let content_h = count as f32 * pitch;
-            (content_h - list_h).max(0.0)
-        }
+        let pinned = self.panels.sidebar.heading_rail_pinned;
+        let ease_panel = self.ui_tokens.motion.ease_panel;
+        let head_h = self.motion.tweens.value(
+            crate::app::animation::tween::key("hr-head-h", 0),
+            if pinned { 30.0 } else { 0.0 },
+            std::time::Duration::from_millis(420),
+            ease_panel,
+        );
+        let list_h = (rail.h - head_h - 18.0 - 24.0).max(0.0);
+        let pitch = (list_h / count as f32).clamp(5.0, 12.0);
+        let row_h = self.motion.tweens.value(
+            crate::app::animation::tween::key("hr-row-h", 0),
+            if pinned { 28.0 } else { pitch },
+            std::time::Duration::from_millis(420),
+            ease_panel,
+        );
+        let content_h = count as f32 * row_h;
+        (content_h - list_h).max(0.0)
     }
 
     /// 墨记左侧标题轨当前高亮标题下标：Markdown 预览下按视口滚动位置实时追踪，其余回退到光标行。
