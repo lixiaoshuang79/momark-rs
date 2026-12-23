@@ -6,7 +6,7 @@
 # （hardened runtime）；再设置 NOTARY_PROFILE=<notarytool 钥匙串配置名> 时提交公证并装订票据。
 set -euo pipefail
 cd "$(dirname "$0")/.."
-VER=${MOMARK_VERSION:-2.0.0-alpha.1}
+VER=${MOMARK_VERSION:-$(tr -d "[:space:]" < VERSION)}
 ICON_MD5=0d0ad1acd8fd90437599b4aa22ee0eba   # 墨记 logo 冻结基准，禁止改动
 
 [ "$(md5 -q assets/AppIcon.icns)" = "$ICON_MD5" ] || { echo "图标 md5 不符，拒绝打包"; exit 1; }

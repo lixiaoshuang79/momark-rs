@@ -1,3 +1,9 @@
+## 2.0.0-alpha.2 · 2026-12-23
+
+### 🐛 Fixed
+
+- Fixed the square Dock icon on macOS 13–15, which do not mask full-bleed icons automatically. On these systems the app now uses a rounded version of the icon with margins and a soft shadow, following the macOS icon template; newer systems keep their own icon treatment.
+
 ## 2.0.0-alpha.1 · 2026-12-23
 
 First public alpha of native MoMark for Apple silicon Macs.

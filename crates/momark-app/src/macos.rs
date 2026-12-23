@@ -12,6 +12,7 @@ mod default_app;
 mod desktop_menu;
 mod dialogs;
 mod display_link;
+mod dock_icon;
 // 测试中以 `TreeState::dragged_out` 代替系统的拖放。
 pub(crate) mod browser;
 #[cfg_attr(test, allow(dead_code))]
@@ -43,6 +44,7 @@ pub use dialogs::{
     popup_menu, show_panel,
 };
 pub use display_link::DisplayLink;
+pub use dock_icon::install_legacy_dock_icon;
 #[cfg_attr(test, allow(unused_imports))]
 pub use drag::drag_files;
 pub use drag::dragging_out;
