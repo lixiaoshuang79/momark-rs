@@ -452,6 +452,9 @@ impl App {
                 self.pointer.drag = Drag::None;
             }
         }
+        if !report.reloaded.is_empty() {
+            self.reset_markdown_image_draws();
+        }
         self.report_disk(report);
         if !recheck.is_empty() {
             self.sync_documents(|path| recheck.iter().any(|p| p == path));

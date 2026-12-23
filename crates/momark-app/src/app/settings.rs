@@ -148,6 +148,26 @@ impl App {
         self.open_settings_page(None);
     }
 
+    /// 打开设置并定位到 `page` 的 `setting` 输入框：编辑器右键「正文宽度 → 自定义…」等入口调用。
+    ///
+    /// 独立设置窗口开着（或需要打开）时把请求转给设置窗口，在那里进入编辑；同一窗口内的
+    /// 设置浮层（测试与无独立窗口的平台）直接操作本窗口。
+    pub(crate) fn open_settings_editing(&mut self, page: SettingsPage, setting: Setting) {
+        if let Some(key) = self.link.key
+            && self.link.proxy.is_some()
+            && !self.settings.standalone
+        {
+            self.link.shared.request(crate::momark::Request::OpenSettingsEditing(
+                key, page, setting,
+            ));
+            return;
+        }
+        self.open_settings_page(Some(page));
+        self.settings_show_page(page);
+        self.settings_start_editing(setting);
+        self.settings_scroll_setting_into_view(setting);
+    }
+
     /// Open or raise the single native window; offscreen Apps can still exercise the settings view.
     pub(crate) fn open_settings_page(&mut self, page: Option<SettingsPage>) {
         if let Some(key) = self.link.key

@@ -28,10 +28,17 @@ pub(crate) enum ImageSlot {
         pixels: Vec<Arc<Pixels>>,
         /// 正在后台绘制的大小（物理像素）。
         drawing: Vec<(u32, u32)>,
+        /// 这一轮后台绘制的提交时刻；没有绘制时为 `None`。超过 [`DRAW_TIMEOUT`] 仍未回报
+        /// 视为任务已丢失，允许重新提交。
+        drawing_at: Option<web_time::Instant>,
     },
     /// 无法读取（文件不存在或格式不支持）：显示替代文字。
     Failed,
 }
+
+/// 一次后台绘制最长等待的时间：超时说明任务已经丢失（线程退出、结果未送达），允许按同一
+/// 尺寸重新提交，避免一张图永久停在「绘制中」。
+const DRAW_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(25);
 
 /// 切换文档时最多保留的本地图片缓存数量与渲染像素总字节上限。
 const RECENT_IMAGE_SLOTS: usize = 12;
@@ -101,6 +108,7 @@ impl CachedImage {
             picture: None,
             pixels: self.pixels.clone(),
             drawing: Vec::new(),
+            drawing_at: None,
         }
     }
 }
@@ -366,6 +374,7 @@ impl ImagePool {
                 picture: None,
                 pixels: Vec::new(),
                 drawing: Vec::new(),
+                drawing_at: None,
             },
             Ok(LoadedImage::Full(picture, stamp)) => ImageSlot::Ready {
                 width: picture.width,
@@ -375,6 +384,7 @@ impl ImagePool {
                 picture: Some(picture),
                 pixels: Vec::new(),
                 drawing: Vec::new(),
+                drawing_at: None,
             },
             Err(_) => ImageSlot::Failed,
         };
@@ -412,11 +422,17 @@ impl ImagePool {
     /// 接收后台按目标尺寸绘制完成的像素缓存。
     pub(super) fn finish_draw(&mut self, path: &Path, drawn: Arc<Pixels>) {
         if let Some(ImageSlot::Ready {
-            pixels, drawing, ..
+            pixels,
+            drawing,
+            drawing_at,
+            ..
         }) = self.slots.get_mut(path)
         {
             let size = (drawn.width, drawn.height);
             drawing.retain(|&d| d != size);
+            if drawing.is_empty() {
+                *drawing_at = None;
+            }
             pixels.retain(|p| (p.width, p.height) != size);
             pixels.insert(0, drawn);
             pixels.truncate(SIZES);
@@ -428,17 +444,63 @@ impl ImagePool {
     pub(super) fn cancel_draw(&mut self, path: &Path, size: (u32, u32), read_failed: bool) {
         if let Some(slot) = self.slots.get_mut(path)
             && let ImageSlot::Ready {
-                pixels, drawing, ..
+                pixels,
+                drawing,
+                drawing_at,
+                ..
             } = slot
         {
+            // 只处理仍对应当前请求的失败：重新排版、切换文档之后迟到的旧结果不动新状态。
+            let pending = drawing.contains(&size);
             drawing.retain(|&d| d != size);
-            if read_failed && pixels.is_empty() {
+            if drawing.is_empty() {
+                *drawing_at = None;
+            }
+            if pending && read_failed && pixels.is_empty() && drawing.is_empty() {
                 *slot = ImageSlot::Failed;
                 if !self.loaded.iter().any(|p| p == path) {
                     self.loaded.push(path.to_path_buf());
                 }
                 self.loaded_since.get_or_insert_with(web_time::Instant::now);
             }
+        }
+    }
+
+    /// 文档重新加载后清掉在途绘制的登记：排版尺寸可能已经变化，新尺寸应立即提交，不等旧任务。
+    pub(super) fn reset_pending_draws(&mut self) {
+        for slot in self.slots.values_mut() {
+            if let ImageSlot::Ready {
+                drawing,
+                drawing_at,
+                ..
+            } = slot
+            {
+                drawing.clear();
+                *drawing_at = None;
+            }
+        }
+    }
+
+    /// 测试用：模拟一次已经提交、仍在进行的绘制。
+    #[cfg(test)]
+    pub(super) fn begin_drawing_for_test(&mut self, path: &Path, size: (u32, u32)) {
+        if let Some(ImageSlot::Ready {
+            drawing,
+            drawing_at,
+            ..
+        }) = self.slots.get_mut(path)
+        {
+            drawing.clear();
+            drawing.push(size);
+            *drawing_at = Some(web_time::Instant::now());
+        }
+    }
+
+    /// 测试用：把当前绘制的提交时刻改到过去，模拟绘制任务超时。
+    #[cfg(test)]
+    pub(crate) fn backdate_drawing(&mut self, path: &Path, at: web_time::Instant) {
+        if let Some(ImageSlot::Ready { drawing_at, .. }) = self.slots.get_mut(path) {
+            *drawing_at = Some(at);
         }
     }
 
@@ -713,6 +775,11 @@ impl App {
         }
     }
 
+    /// 文档从磁盘重新加载后清掉在途图片绘制的登记；新尺寸的下一次绘制立即提交。
+    pub(in crate::app) fn reset_markdown_image_draws(&mut self) {
+        self.preview.markdown.images.reset_pending_draws();
+    }
+
     /// 请求把图片 `path` 按 `size`（物理像素）绘制：已有该尺寸的像素时不提交。
     ///
     /// 每张图同一时刻只在后台绘制一个尺寸：拖动改变窗口大小时每帧尺寸都不同，正在绘制时不提交，
@@ -723,15 +790,24 @@ impl App {
             picture,
             pixels,
             drawing,
+            drawing_at,
             ..
         }) = self.preview.markdown.images.slots.get_mut(path)
         else {
             return;
         };
-        if pixels.iter().any(|p| (p.width, p.height) == size) || !drawing.is_empty() {
+        if pixels.iter().any(|p| (p.width, p.height) == size) {
             return;
         }
+        // 上一轮绘制还没回来时等它；超过等待上限说明任务已丢失，清掉登记按当前尺寸重新提交。
+        if !drawing.is_empty() {
+            if !draw_stalled(drawing, *drawing_at, web_time::Instant::now()) {
+                return;
+            }
+            drawing.clear();
+        }
         drawing.push(size);
+        *drawing_at = Some(web_time::Instant::now());
         let picture = picture.clone();
         let url = self.preview.markdown.images.urls.get(path).cloned();
         let reread = picture.is_none().then(|| {
@@ -813,6 +889,15 @@ const REMOTE_TIMEOUT: &str = "20";
 
 /// 单张图片的最大下载大小（字节，20 MB），传给 `curl` 的 `--max-filesize`。
 const REMOTE_MAX: &str = "20000000";
+
+/// 在途绘制是否已经超时：登记了尺寸，提交时刻距今达到 [`DRAW_TIMEOUT`]。
+fn draw_stalled(
+    drawing: &[(u32, u32)],
+    drawing_at: Option<web_time::Instant>,
+    now: web_time::Instant,
+) -> bool {
+    !drawing.is_empty() && drawing_at.is_some_and(|at| now.saturating_duration_since(at) >= DRAW_TIMEOUT)
+}
 
 /// `url` 是否为需要联网的地址。
 fn is_remote(url: &str) -> bool {

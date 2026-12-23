@@ -449,6 +449,7 @@ impl MarkdownPreview {
 
     /// 整篇替换或重新载入磁盘版本后，重置文档 `id` 的块级排版缓存与瞬时交互状态。
     pub(crate) fn reset_doc_transients(&mut self, id: DocumentId) {
+        self.images.reset_pending_draws();
         self.session.live.forget_doc(id);
         if self.table_col_widths.remove(&id).is_some() {
             self.table_widths_rev = self.table_widths_rev.wrapping_add(1);

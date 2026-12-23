@@ -483,3 +483,35 @@ fn a_long_document_keeps_layout_only_near_the_viewport() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// 正文右键「正文宽度 → 自定义…」：打开设置「外观」页并直接进入「正文宽度」输入框，
+/// 输入数值提交后写回配置并改变正文宽度。此前该菜单项没有处理分支，点了没有反应。
+#[test]
+fn right_click_custom_width_opens_the_width_field_and_applies_it() {
+    let (mut app, dir) = notes("md-width-custom", PreviewMode::Preview);
+    crate::app::snapshot::use_momark_typography(&mut app);
+    app.toggle_sidebar();
+    settle(&mut app);
+    let area = app.preview.markdown.area;
+    right_click(&mut app, (area.x + area.w / 2.0, area.y + 40.0));
+    app.run_menu_command(MenuCommand::ContentWidthCustom);
+    settle(&mut app);
+    assert!(app.settings.open, "自定义宽度应打开设置");
+    assert_eq!(app.settings.selected, Setting::ContentWidth);
+    assert!(matches!(
+        &app.settings.editing,
+        Some((Setting::ContentWidth, _))
+    ));
+    assert_eq!(app.focus, Focus::Setting);
+
+    app.edit_field(|f| {
+        f.select_all();
+        f.insert("800px")
+    });
+    app.settings_commit_field();
+    assert_eq!(app.config.markdown_content_width, Some(800));
+    assert_eq!(app.config.markdown_content_width_percent, None);
+    assert_eq!(app.config.markdown_text_width, None);
+    assert_eq!(app.markdown_content_width(), 800.0);
+    let _ = std::fs::remove_dir_all(&dir);
+}

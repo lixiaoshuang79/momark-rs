@@ -187,8 +187,41 @@ fn probed_image_with_corrupt_body_transitions_to_failed_on_draw() {
     ));
     assert_eq!(pool.begin_layout(t0, false).1, vec![p.clone()]);
 
+    pool.begin_drawing_for_test(&p, (32, 32));
     pool.cancel_draw(&p, (32, 32), true);
     assert!(matches!(pool.get(&p), Some(ImageSlot::Failed)));
     let (_, loaded) = pool.begin_layout(t0, false);
     assert_eq!(loaded, vec![p]);
+}
+
+#[test]
+fn stale_failed_draw_does_not_mark_newer_request_failed() {
+    use images::{ImagePool, LoadedImage};
+    use momark_preview::image::Dimensions;
+
+    let mut pool = ImagePool::default();
+    let p = PathBuf::from("/tmp/stale-fail.png");
+    pool.insert_for_test(p.clone(), ImageSlot::Loading);
+    let t0 = web_time::Instant::now();
+    assert!(pool.finish_load(
+        p.clone(),
+        Ok(LoadedImage::Probed(
+            Dimensions {
+                width: 32,
+                height: 32,
+                density: 1,
+            },
+            None,
+        )),
+        t0,
+    ));
+    pool.begin_drawing_for_test(&p, (100, 50));
+    // 上一个排版尺寸的失败结果迟到：不能把正在绘制的新请求判成 Failed。
+    pool.cancel_draw(&p, (32, 32), true);
+    assert!(
+        matches!(pool.get(&p), Some(ImageSlot::Ready { drawing, .. }) if drawing == &[(100, 50)])
+    );
+    // 当前请求自己失败且没有任何像素时才转为 Failed。
+    pool.cancel_draw(&p, (100, 50), true);
+    assert!(matches!(pool.get(&p), Some(ImageSlot::Failed)));
 }

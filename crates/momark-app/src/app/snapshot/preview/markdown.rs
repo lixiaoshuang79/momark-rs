@@ -422,6 +422,7 @@ fn markdown_images_render_one_size_at_a_time() {
         picture: Some(std::sync::Arc::new(picture)),
         pixels: Vec::new(),
         drawing: Vec::new(),
+        drawing_at: None,
     };
     app.preview
         .markdown
@@ -1070,4 +1071,65 @@ fn markdown_vertical_spacing_keeps_uniform_block_rhythm() {
     );
 
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn stalled_image_draw_is_retried_and_reload_resets_pending_draws() {
+    use crate::app::preview::markdown::ImageSlot;
+
+    let mut app = blank_app(false);
+    let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>"#;
+    let picture = momark_preview::image::load_svg(svg, None, None).unwrap();
+    let path = PathBuf::from("/tmp/momark-stalled.svg");
+    app.preview.markdown.images.insert_for_test(
+        path.clone(),
+        ImageSlot::Ready {
+            width: picture.width,
+            height: picture.height,
+            density: 1,
+            stamp: None,
+            picture: Some(std::sync::Arc::new(picture)),
+            pixels: Vec::new(),
+            drawing: Vec::new(),
+            drawing_at: None,
+        },
+    );
+    app.request_markdown_pixels(&path, (100, 50));
+    app.request_markdown_pixels(&path, (101, 50));
+    let Some(ImageSlot::Ready { drawing, .. }) = app.preview.markdown.images.get(&path) else {
+        panic!("图片不在");
+    };
+    assert_eq!(drawing, &[(100, 50)], "在途绘制未超时前不重复提交");
+
+    // 绘制任务迟迟不回报：超过等待上限后按当前需要的尺寸重新提交。
+    let long_ago = web_time::Instant::now() - std::time::Duration::from_secs(3600);
+    app.preview.markdown.images.backdate_drawing(&path, long_ago);
+    app.request_markdown_pixels(&path, (101, 50));
+    let Some(ImageSlot::Ready {
+        drawing,
+        drawing_at,
+        ..
+    }) = app.preview.markdown.images.get(&path)
+    else {
+        panic!("图片不在");
+    };
+    assert_eq!(drawing, &[(101, 50)], "超时后按新尺寸重新提交");
+    assert!(drawing_at.is_some());
+
+    // 文档重新加载：清掉在途登记，新尺寸立即提交，不等旧任务。
+    app.reset_markdown_image_draws();
+    let Some(ImageSlot::Ready {
+        drawing,
+        drawing_at,
+        ..
+    }) = app.preview.markdown.images.get(&path)
+    else {
+        panic!("图片不在");
+    };
+    assert!(drawing.is_empty() && drawing_at.is_none());
+    app.request_markdown_pixels(&path, (90, 50));
+    let Some(ImageSlot::Ready { drawing, .. }) = app.preview.markdown.images.get(&path) else {
+        panic!("图片不在");
+    };
+    assert_eq!(drawing, &[(90, 50)]);
 }

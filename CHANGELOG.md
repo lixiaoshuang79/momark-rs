@@ -1,3 +1,10 @@
+## 2.0.0-alpha.4 · 2026-12-23
+
+### 🐛 Fixed
+
+- Fixed remote images (such as an HTML `<img>` pointing to a COS URL) staying blank after the document is reloaded from disk. Pending image draw requests are now cleared on reload, and a draw task that stops responding is retried automatically.
+- Fixed the editor right-click menu item Text Width → Custom… doing nothing. It now opens Settings on the Appearance page with the text width field active.
+
 ## 2.0.0-alpha.3 · 2026-12-23
 
 ### 🐛 Fixed

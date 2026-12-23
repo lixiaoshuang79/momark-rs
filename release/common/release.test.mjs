@@ -182,7 +182,7 @@ test("formatReleaseChangelog and releaseNotes compose GitHub release bodies clea
 });
 
 test("all historical versions in checked-in changelogs pass categorized validation", () => {
-  for (const version of ["2.0.0-alpha.1", "2.0.0-alpha.2", "2.0.0-alpha.3"]) {
+  for (const version of ["2.0.0-alpha.1", "2.0.0-alpha.2", "2.0.0-alpha.3", "2.0.0-alpha.4"]) {
     checkRelease({ directory: root, version });
   }
 });

@@ -26,7 +26,7 @@ use crate::app::{App, UserEvent};
 use crate::bench::Bench;
 use crate::cli::Target;
 use crate::instance::{AppLock, Listener};
-use crate::layout::SettingsPage;
+use crate::layout::{Setting, SettingsPage};
 
 /// 窗口在本进程里的编号：建 [`App`] 时就定下（那时系统窗口还没建，没有 [`WindowId`]），
 /// 后台任务送回的事件靠它找回自己的窗口。
@@ -111,6 +111,8 @@ pub enum Request {
     },
     /// Open or raise the app-wide settings window, optionally on a specific page.
     OpenSettings(WindowKey, Option<SettingsPage>),
+    /// Open or raise the settings window on `page` and start editing `setting`.
+    OpenSettingsEditing(WindowKey, SettingsPage, Setting),
     /// Open a workspace settings file in the editor window that opened Settings.
     SettingsOpenFile(PathBuf),
     /// 启动时为上次开着的目录新建窗口：用该目录记下的大小和位置，不相对当前窗口错开。
@@ -799,6 +801,12 @@ impl Momark {
                             continue;
                         }
                         self.open_or_raise_settings(event_loop, from, page, None);
+                    }
+                    Request::OpenSettingsEditing(from, page, setting) => {
+                        self.open_or_raise_settings(event_loop, from, Some(page), None);
+                        if let Some(slot) = self.settings.as_mut() {
+                            slot.app.open_settings_editing(page, setting);
+                        }
                     }
                     Request::SettingsOpenFile(path) => {
                         if let Some(app) = self.settings_document() {

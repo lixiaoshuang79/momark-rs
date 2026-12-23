@@ -135,6 +135,10 @@ impl App {
                     }
                 }
                 MenuCommand::ContentWidthFull => self.set_markdown_content_width_full(),
+                MenuCommand::ContentWidthCustom => self.open_settings_editing(
+                    crate::layout::SettingsPage::Appearance,
+                    crate::layout::Setting::ContentWidth,
+                ),
                 MenuCommand::MarkdownLineNumbers => {
                     self.settings_toggle(crate::layout::Setting::MarkdownLineNumbers);
                 }
