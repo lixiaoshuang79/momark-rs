@@ -2,3 +2,5 @@
 channel = "1.99.1"
 profile = "minimal"
 components = ["rustfmt", "clippy"]
+# 插件测试会从源码构建 examples/plugin-template。
+targets = ["wasm32-unknown-unknown"]
