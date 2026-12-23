@@ -16,6 +16,7 @@
 //! cargo xtask dmg --app 路径    把签好名的 momark.app 原样做成 dmg，不重新构建、不重新签名
 //!     [--output 路径]           指定最终 dmg 的路径
 //! cargo xtask icons 目录        从应用的 PNG 生成打包用的 PNG 和 ICO
+//! cargo xtask macos-icon 路径   从冻结的 AppIcon.icns 生成带圆角的 macOS 应用图标
 //! cargo xtask test             只测和 HEAD 相比改动涉及的 crate，测完清理过时的目标文件
 //!     [--all] [--base 提交] [-- 测试名过滤等 cargo test 参数]
 //! cargo xtask tidy             删除 target/debug/deps 中没有程序引用的 .rcgu.o
@@ -32,6 +33,7 @@ mod feed;
 #[cfg(test)]
 mod file_types;
 mod icons;
+mod macos_icon;
 mod samples;
 mod sparkle;
 mod theme_preview;
@@ -68,7 +70,7 @@ fn main() -> ExitCode {
                 .unwrap_or_else(|| Path::new("."));
             std::fs::create_dir_all(work)
                 .map_err(|e| e.to_string())
-                .and_then(|()| dmg::app_icon(output))
+                .and_then(|()| macos_icon::app_icon(output))
                 .map(|()| true)
         }
         #[cfg(unix)]

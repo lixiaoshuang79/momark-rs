@@ -24,6 +24,8 @@ use crate::app::right_panel::{WebCommand, WebPage};
 
 struct View {
     web: Retained<AnyObject>,
+    /// 分隔条热区压在网页上的那一段：透明隔板，命中测试交还给父视图（winit 的内容视图）。
+    shield: Retained<AnyObject>,
     menu: Option<MenuOverlay>,
     _delegate: Retained<AnyObject>,
     shown: bool,
@@ -46,10 +48,11 @@ const FIT_WIDTH_SCRIPT: &CStr = c"(function(){\n  try {\n    var se = document.s
 
 impl Drop for View {
     fn drop(&mut self) {
-        // SAFETY: 主线程；先停止加载再移出视图层级。
+        // SAFETY: 主线程；先停止加载再移出视图层级，分隔条隔板一并移除。
         unsafe {
             let _: () = msg_send![&*self.web, stopLoading];
             let _: () = msg_send![&*self.web, removeFromSuperview];
+            let _: () = msg_send![&*self.shield, removeFromSuperview];
         }
     }
 }
@@ -63,7 +66,14 @@ thread_local! {
 
 /// 按本帧的页签与内容区摆放网页视图，执行待办指令并读回状态。`content` 为 `None`（面板收起、
 /// 切到别的档或插件关闭）时全部隐藏；页签被关掉的网页视图销毁。
-pub(crate) fn sync(window: &Window, pages: &mut [WebPage], active: usize, content: Option<Rect>, menu: Option<&MenuLayer>) {
+pub(crate) fn sync(
+    window: &Window,
+    pages: &mut [WebPage],
+    active: usize,
+    content: Option<Rect>,
+    divider: Rect,
+    menu: Option<&MenuLayer>,
+) {
     let Some(parent) = super::ns_view(window) else {
         return;
     };
@@ -134,6 +144,24 @@ pub(crate) fn sync(window: &Window, pages: &mut [WebPage], active: usize, conten
                             let _: () = msg_send![&*view.web, setHidden: false];
                             view.shown = true;
                         }
+                        // 分隔条热区与网页内容区的交集：压住的那一段让鼠标事件透传给编辑器，
+                        // 其余网页照常接收点击、选中与滚动。
+                        let strip = divider.intersect(rect);
+                        if strip.w > 0.0 && strip.h > 0.0 {
+                            let y = if flipped {
+                                f64::from(strip.y)
+                            } else {
+                                height - f64::from(strip.bottom())
+                            };
+                            let frame = CGRect::new(
+                                CGPoint::new(f64::from(strip.x), y),
+                                CGSize::new(f64::from(strip.w), f64::from(strip.h)),
+                            );
+                            let _: () = msg_send![&*view.shield, setFrame: frame];
+                            let _: () = msg_send![&*view.shield, setHidden: false];
+                        } else {
+                            let _: () = msg_send![&*view.shield, setHidden: true];
+                        }
                         if let Some(menu) = menu {
                             let overlay = view.menu.get_or_insert_with(|| MenuOverlay::new(parent));
                             overlay.update(menu, flipped, height);
@@ -150,6 +178,7 @@ pub(crate) fn sync(window: &Window, pages: &mut [WebPage], active: usize, conten
                     _ => {
                         if view.shown {
                             let _: () = msg_send![&*view.web, setHidden: true];
+                            let _: () = msg_send![&*view.shield, setHidden: true];
                             view.shown = false;
                         }
                     }
@@ -175,6 +204,23 @@ pub(crate) fn native_overlay(
     renderer: &mut momark_render::Renderer,
 ) -> Option<MenuLayer> {
     crate::view::popup_menu::web::native(app, renderer)
+}
+
+/// 分隔条热区的透明隔板类：命中测试返回父视图，让悬停、按下和拖动都回到 winit 的内容视图，
+/// 而不是被压在下面的网页视图接走（否则会选中网页文字）。
+fn shield_class() -> &'static AnyClass {
+    static CLASS: OnceLock<&'static AnyClass> = OnceLock::new();
+    CLASS.get_or_init(|| {
+        extern "C" fn hit(this: &AnyObject, _: Sel, _: CGPoint) -> *mut AnyObject {
+            // SAFETY: AppKit 在主线程调用；父视图就是创建时传入的 winit 内容视图。
+            unsafe { msg_send![this, superview] }
+        }
+        let mut builder =
+            ClassBuilder::new(c"MoMarkDividerShield", class!(NSView)).expect("只注册一次");
+        // SAFETY: 签名与 NSView 的 hitTest: 一致。
+        unsafe { builder.add_method(sel!(hitTest:), hit as extern "C" fn(_, _, _) -> _); }
+        builder.register()
+    })
 }
 
 struct MenuOverlay(Retained<AnyObject>);
@@ -355,8 +401,13 @@ fn create(parent: &AnyObject) -> Option<View> {
         let _: () = msg_send![&*web, setNavigationDelegate: &*delegate];
         let _: () = msg_send![&*web, setUIDelegate: &*delegate];
         let _: () = msg_send![parent, addSubview: &*web];
+        // 隔板加在网页视图之后，始终压在它上方；未显示时隐藏。
+        let shield: Retained<AnyObject> = msg_send![shield_class(), new];
+        let _: () = msg_send![&*shield, setHidden: true];
+        let _: () = msg_send![parent, addSubview: &*shield];
         Some(View {
             web,
+            shield,
             menu: None,
             _delegate: delegate,
             shown: true,

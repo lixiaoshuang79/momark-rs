@@ -421,8 +421,16 @@ impl App {
         l.right_panel = Rect::new(right - w, top, w, bottom - top);
         l.right_panel_visible = Rect::new(right - shrink, top, shrink, bottom - top);
         if shown >= 1.0 {
-            l.right_panel_divider =
-                Rect::new(right - shrink - 4.5, top + 12.0, 9.0, bottom - top - 12.0);
+            // 拖动热区跨在面板左缘两侧：正文一侧 8px、面板一侧 4px。网页档面板内侧被原生
+            // 网页视图盖住，那一段由 `macos::browser` 的透明隔板把鼠标事件交还给编辑器。
+            const LEFT: f32 = 8.0;
+            const RIGHT: f32 = 4.0;
+            l.right_panel_divider = Rect::new(
+                right - shrink - LEFT,
+                top + 12.0,
+                LEFT + RIGHT,
+                bottom - top - 12.0,
+            );
         }
     }
 

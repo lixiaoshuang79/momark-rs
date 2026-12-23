@@ -99,15 +99,3 @@ fn a_file_that_is_not_an_icon_is_rejected() {
     ico.extend(22u32.to_le_bytes());
     assert_eq!(build_icon::icon_resources(&ico, 1), None);
 }
-
-#[test]
-fn macos_bundle_preserves_original_icon() {
-    let path = std::env::temp_dir().join(format!("momark-icon-{}.icns", std::process::id()));
-    crate::dmg::app_icon(&path).unwrap();
-    let copied = std::fs::read(&path).unwrap();
-    std::fs::remove_file(path).unwrap();
-    assert_eq!(
-        copied,
-        include_bytes!("../../../assets/AppIcon.icns").as_slice()
-    );
-}

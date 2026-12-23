@@ -85,7 +85,8 @@ def stop_preview():
 
 def icon_stale():
     try:
-        return not filecmp.cmp(ICON_SOURCE, ICON_ICNS, shallow=False)
+        newest = max(ICON_SOURCE.stat().st_mtime_ns, (ROOT / "xtask/src/macos_icon.rs").stat().st_mtime_ns)
+        return ICON_ICNS.stat().st_mtime_ns < newest
     except FileNotFoundError:
         return True
 
@@ -111,7 +112,10 @@ def deploy(activate_existing):
             INFO_PLIST.write_bytes(manifest)
         if icon_changed:
             ICON_ICNS.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(ICON_SOURCE, ICON_ICNS)
+            subprocess.run([
+                "cargo", "run", "--quiet", "-p", "xtask", "--target-dir", str(TARGET),
+                "--", "macos-icon", str(ICON_ICNS),
+            ], cwd=ROOT, check=True)
         if binary_changed:
             staging = EXECUTABLE.with_suffix(".new")
             shutil.copy2(BUILD, staging)

@@ -1125,3 +1125,45 @@ fn folder_filter_pills_have_clear_ends_and_the_panel_casts_a_soft_shadow() {
     }
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// 网页档的分隔条热区横跨面板左缘：盖在网页视图上的那一段也必须命中分隔条，能悬停出
+/// 拖动光标并按下拖动，而不是被下面的网页视图接走变成选中文档文字。
+#[test]
+fn web_divider_grabs_inside_the_web_view_area() {
+    let dir = search_folder("momark-web-divider");
+    let note = dir.join("a.md");
+    std::fs::write(&note, "# 标题\n").unwrap();
+    let mut app = app_with(&note, false);
+    app.run_action(crate::keymap::Action::ToggleRightPanel);
+    app.right_panel.motion = None;
+    app.relayout();
+    paint(&mut app);
+
+    let divider = app.layout.right_panel_divider;
+    let panel = app.layout.right_panel;
+    let web = app.hits.right_panel_web.expect("网页档记录网页内容区");
+    assert!(
+        (divider.x - (panel.x - 8.0)).abs() <= 0.51,
+        "正文一侧留 8px：{divider:?}"
+    );
+    assert!(
+        (divider.right() - (panel.x + 4.0)).abs() <= 0.51,
+        "面板内侧留 4px：{divider:?}"
+    );
+    assert!(divider.right() > web.x, "热区右半段压到网页视图上");
+
+    // 在网页视图覆盖的那段热区上：悬停是分隔条，按下进入右栏拖动，向左拖能加宽。
+    let y = divider.y + divider.h / 2.0;
+    let x = divider.right() - 1.0;
+    assert!(web.contains(x, y), "({x},{y}) 应在网页内容区内：{web:?}");
+    app.on_mouse_move(x, y);
+    assert_eq!(app.pointer.hover, Hover::RightPanelDivider);
+    let before = app.layout.right_panel.w;
+    app.on_mouse_down(MouseButton::Left);
+    assert_eq!(app.pointer.drag, Drag::RightPanelDivider);
+    app.on_mouse_move(x - 80.0, y);
+    assert!(app.layout.right_panel.w > before + 60.0, "向左拖动加宽右栏");
+    app.on_mouse_up(MouseButton::Left);
+    assert_eq!(app.pointer.drag, Drag::None);
+    let _ = std::fs::remove_dir_all(&dir);
+}

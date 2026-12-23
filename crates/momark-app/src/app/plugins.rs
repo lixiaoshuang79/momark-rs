@@ -267,7 +267,15 @@ impl App {
                     .iter()
                     .map(|p| (p.url.clone(), p.title.clone(), p.loading))
                     .collect();
-                crate::macos::browser::sync(&window, &mut self.right_panel.pages, active, content, overlay.as_ref());
+                let divider = self.layout.right_panel_divider;
+                crate::macos::browser::sync(
+                    &window,
+                    &mut self.right_panel.pages,
+                    active,
+                    content,
+                    divider,
+                    overlay.as_ref(),
+                );
                 let after: Vec<(String, String, bool)> = self
                     .right_panel
                     .pages

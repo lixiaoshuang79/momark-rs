@@ -12,7 +12,6 @@ mod default_app;
 mod desktop_menu;
 mod dialogs;
 mod display_link;
-mod dock_icon;
 // 测试中以 `TreeState::dragged_out` 代替系统的拖放。
 pub(crate) mod browser;
 #[cfg_attr(test, allow(dead_code))]
@@ -44,7 +43,6 @@ pub use dialogs::{
     popup_menu, show_panel,
 };
 pub use display_link::DisplayLink;
-pub use dock_icon::install_legacy_dock_icon;
 #[cfg_attr(test, allow(unused_imports))]
 pub use drag::drag_files;
 pub use drag::dragging_out;
@@ -78,12 +76,12 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
 use block2::RcBlock;
+use momark_render::Image;
 use objc2::ffi;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject, Imp, Sel};
 use objc2::{class, msg_send, sel};
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
-use momark_render::Image;
 use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use winit::window::Window;
 

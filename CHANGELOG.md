@@ -1,3 +1,10 @@
+## 2.0.0-alpha.3 · 2026-12-23
+
+### 🐛 Fixed
+
+- Fixed the square app icon in Launchpad and Finder on macOS 13–15. The packaged app now uses an icon derived from the frozen original with rounded corners, margins and a soft shadow, following the macOS icon template. Dock, Launchpad and Finder all show the rounded icon on these systems; macOS 26 and later keep their own treatment with no visible change.
+- Made the right-panel divider easier to drag: a wider hit area extends into the panel, and in the Web tab the part over the web view no longer starts a text selection in the page.
+
 ## 2.0.0-alpha.2 · 2026-12-23
 
 ### 🐛 Fixed

@@ -16,7 +16,9 @@ APP="dist/墨记.app"
 rm -rf "$APP" && mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp target/release/momark "$APP/Contents/MacOS/momark"
 cp LICENSE LICENSE-APACHE NOTICE.md "$APP/Contents/Resources/"
-cp assets/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
+# 冻结原图是满幅方形，macOS 13–15 的启动台、访达和程序坞不会自动裁圆角：
+# 打包时从冻结原图生成带圆角、留边和阴影的派生图标放进应用包（原图不改动）。
+cargo run --quiet -p xtask -- macos-icon "$APP/Contents/Resources/AppIcon.icns"
 # 公开构建只分发仓库内的字体和对应授权。
 mkdir -p "$APP/Contents/Resources/fonts"
 cp assets/fonts/{Geist.ttf,Newsreader.ttf,geist-OFL.txt,newsreader-OFL.txt} "$APP/Contents/Resources/fonts/"
@@ -54,7 +56,8 @@ else
   codesign --force -s - "$APP"
 fi
 codesign --verify --strict "$APP"
-[ "$(md5 -q "$APP/Contents/Resources/AppIcon.icns")" = "$ICON_MD5" ]
+# 应用包里的是派生圆角图标，应与冻结满幅原图不同。
+[ -s "$APP/Contents/Resources/AppIcon.icns" ] && [ "$(md5 -q "$APP/Contents/Resources/AppIcon.icns")" != "$ICON_MD5" ]
 
 ZIP="dist/墨记-${VER}-arm64.zip"
 rm -f "$ZIP"; ditto -c -k --keepParent "$APP" "$ZIP"

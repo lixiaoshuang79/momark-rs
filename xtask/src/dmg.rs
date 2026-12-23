@@ -81,7 +81,7 @@ pub fn app(target: Option<&str>, prebuilt: bool) -> Result<(PathBuf, String), St
     }
     // 图标必须在签名之前放进去：签名会封存 Resources 里的全部文件。
     let icon = contents.join("Resources").join(format!("{ICON_NAME}.icns"));
-    app_icon(&icon)?;
+    crate::macos_icon::app_icon(&icon)?;
 
     // 签名应用包；框架保留发布包自带的签名。
     run(Command::new("codesign")
@@ -499,13 +499,6 @@ fn dmg_background(work: &Path, output: &Path) -> Result<(), String> {
 }
 
 const ICON_NAME: &str = "momark";
-
-/// 保留墨记原始图标的所有尺寸和边距。
-pub(crate) fn app_icon(output: &Path) -> Result<(), String> {
-    std::fs::copy(root().join("assets/AppIcon.icns"), output)
-        .map(|_| ())
-        .map_err(|e| e.to_string())
-}
 
 /// 把 RGBA 像素（未预乘）写成 PNG。
 fn write_png(path: &Path, pixels: &momark_preview::image::Pixels) -> Result<(), String> {
