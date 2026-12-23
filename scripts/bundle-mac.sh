@@ -17,9 +17,9 @@ rm -rf "$APP" && mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp target/release/momark "$APP/Contents/MacOS/momark"
 cp LICENSE LICENSE-APACHE NOTICE.md "$APP/Contents/Resources/"
 cp assets/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
-# 墨记主题内置字体（同 1.x）：Anthropic Sans / Serif（打包时转换，不入库）+ Geist / Newsreader（OFL）。
-bash scripts/fonts.sh >/dev/null
-mkdir -p "$APP/Contents/Resources/fonts" && cp assets/fonts/*.ttf "$APP/Contents/Resources/fonts/"
+# 公开构建只分发仓库内的字体和对应授权。
+mkdir -p "$APP/Contents/Resources/fonts"
+cp assets/fonts/{Geist.ttf,Newsreader.ttf,geist-OFL.txt,newsreader-OFL.txt} "$APP/Contents/Resources/fonts/"
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

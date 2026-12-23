@@ -9,7 +9,7 @@ MoMark is a Markdown editor designed for writing in Chinese. Open a local folder
 
 ## Review a passage
 
-The lending policy above says a book can be renewed once. What if someone else has reserved it? Select the sentence, choose **Annotate** in the floating toolbar and save your question. The number beside the sentence matches the note in the right panel.
+The lending policy above says a book can be renewed once. What if someone else has reserved it? Save the document, select the sentence, choose **Annotate** in the floating toolbar and press `⌘ Return` to save your question. The number beside the sentence matches the note in the right panel.
 
 - **Gather feedback.** Copy outstanding annotations together from the current list. Use a global note for comments on the entire draft.
 - **Check revisions.** Open the history to compare the quoted passage with its current wording. Filter the list to show only changed passages.
@@ -19,7 +19,9 @@ The lending policy above says a book can be renewed once. What if someone else h
 
 Open the previous policy in the **Document** tab on the right while you write on the left. To check a published announcement, switch to **Web** and enter the address. Use the overflow menu to fit a wide page to the panel.
 
-Use the outline to jump between sections. Adjust the text width as a percentage in settings, or switch to source view to check the Markdown behind a table.
+To edit two drafts, drag a tab to the edge of the editor. Each pane has its own tabs and scroll position.
+
+Press `⌘P` to search titles and text in the open folder or `⌘F` to search the current document. Use the outline to jump between sections. Adjust the text width as a percentage in settings, or switch to source view to check the Markdown behind a table.
 
 ## Install or build
 
