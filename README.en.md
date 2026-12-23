@@ -4,7 +4,7 @@
 
 [简体中文](README.md) · **English**
 
-[Native releases](https://github.com/lixiaoshuang79/momark-rs/releases) · [Stable edition](https://github.com/lixiaoshuang79/momark/releases/latest) · [Plugin guide](docs/plugin-development.md)
+**macOS · Apple silicon · Alpha**　[DMG](https://github.com/lixiaoshuang79/momark-rs/releases/download/v2.0.0-alpha.1/MoMark-2.0.0-alpha.1-arm64.dmg) · [ZIP](https://github.com/lixiaoshuang79/momark-rs/releases/download/v2.0.0-alpha.1/MoMark-2.0.0-alpha.1-arm64.zip) · [Release notes](https://github.com/lixiaoshuang79/momark-rs/releases/tag/v2.0.0-alpha.1) · [Stable edition](https://github.com/lixiaoshuang79/momark/releases/latest) · [Plugin guide](docs/plugin-development.md)
 
 </div>
 
