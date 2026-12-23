@@ -4,7 +4,7 @@
 
 **简体中文** · [English](README.en.md)
 
-**macOS · Apple 芯片 · Alpha**　[DMG](https://github.com/lixiaoshuang79/momark-rs/releases/download/v2.0.0-alpha.3/MoMark-2.0.0-alpha.3-arm64.dmg) · [ZIP](https://github.com/lixiaoshuang79/momark-rs/releases/download/v2.0.0-alpha.3/MoMark-2.0.0-alpha.3-arm64.zip) · [发布说明](https://github.com/lixiaoshuang79/momark-rs/releases/tag/v2.0.0-alpha.3)　·　[下载稳定版](https://github.com/lixiaoshuang79/momark/releases/latest)　·　[插件开发指南](docs/plugin-development.md)
+**macOS · Apple 芯片 · Alpha**　[DMG](https://github.com/lixiaoshuang79/momark-rs/releases/download/v2.0.0-alpha.4/MoMark-2.0.0-alpha.4-arm64.dmg) · [ZIP](https://github.com/lixiaoshuang79/momark-rs/releases/download/v2.0.0-alpha.4/MoMark-2.0.0-alpha.4-arm64.zip) · [发布说明](https://github.com/lixiaoshuang79/momark-rs/releases/tag/v2.0.0-alpha.4)　·　[下载稳定版](https://github.com/lixiaoshuang79/momark/releases/latest)　·　[插件开发指南](docs/plugin-development.md)
 
 </div>
 
