@@ -225,3 +225,113 @@ fn stale_failed_draw_does_not_mark_newer_request_failed() {
     pool.cancel_draw(&p, (100, 50), true);
     assert!(matches!(pool.get(&p), Some(ImageSlot::Failed)));
 }
+
+/// 启动只监听 127.0.0.1 的小型 HTTP 服务；`respond` 收到从 0 起的请求序号，返回完整的 HTTP 响应。
+fn serve_http(
+    respond: impl Fn(usize) -> Vec<u8> + Send + Sync + 'static,
+) -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let hits = std::sync::Arc::new(AtomicUsize::new(0));
+    let counter = std::sync::Arc::clone(&hits);
+    let respond = std::sync::Arc::new(respond);
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { break };
+            let counter = std::sync::Arc::clone(&counter);
+            let respond = std::sync::Arc::clone(&respond);
+            std::thread::spawn(move || {
+                use std::io::{Read, Write};
+                let mut buf = [0u8; 1024];
+                let _ = stream.read(&mut buf);
+                let index = counter.fetch_add(1, Ordering::SeqCst);
+                let _ = stream.write_all(&respond(index));
+                let _ = stream.flush();
+            });
+        }
+    });
+    (format!("http://{addr}/pic.svg"), hits)
+}
+
+fn svg_http_response() -> Vec<u8> {
+    let body = r##"<svg xmlns="http://www.w3.org/2000/svg" width="120" height="80"><rect width="120" height="80" fill="#38f"/></svg>"##;
+    format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: image/svg+xml\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        body.len(),
+        body
+    )
+    .into_bytes()
+}
+
+fn download_test_dir(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("momark-download-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+#[test]
+fn concurrent_downloads_of_one_image_share_a_single_request() {
+    use std::sync::atomic::Ordering;
+    use std::time::Duration;
+
+    let (url, hits) = serve_http(|_| {
+        std::thread::sleep(Duration::from_millis(250));
+        svg_http_response()
+    });
+    let dir = download_test_dir("shared");
+    let path = dir.join("pic.png");
+
+    let (u1, p1) = (url.clone(), path.clone());
+    let first = std::thread::spawn(move || super::images::download(&u1, &p1));
+    // 等第一个请求进入下载（或在注册表里挂上）后再发第二个请求。
+    std::thread::sleep(Duration::from_millis(60));
+    let (u2, p2) = (url.clone(), path.clone());
+    let second = std::thread::spawn(move || super::images::download(&u2, &p2));
+
+    assert!(first.join().unwrap().is_ok());
+    assert!(second.join().unwrap().is_ok());
+    assert_eq!(
+        hits.load(Ordering::SeqCst),
+        1,
+        "同一缓存文件只应发起一次下载"
+    );
+    assert!(path.is_file());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_failed_download_is_retried_once_and_then_reported() {
+    use std::sync::atomic::Ordering;
+
+    // 第一次 500，第二次成功：重试一次后拿到图片。
+    let (url, hits) = serve_http(|index| {
+        if index == 0 {
+            b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                .to_vec()
+        } else {
+            svg_http_response()
+        }
+    });
+    let dir = download_test_dir("retry-ok");
+    let path = dir.join("pic.png");
+    assert!(super::images::download(&url, &path).is_ok());
+    assert_eq!(hits.load(Ordering::SeqCst), 2);
+    assert!(path.is_file());
+    let _ = std::fs::remove_dir_all(&dir);
+
+    // 连续失败：重试一次后返回错误，不留下不完整的缓存文件或临时文件。
+    let (url, hits) = serve_http(|_| {
+        b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            .to_vec()
+    });
+    let dir = download_test_dir("retry-fail");
+    let path = dir.join("pic.png");
+    assert!(super::images::download(&url, &path).is_err());
+    assert_eq!(hits.load(Ordering::SeqCst), 2);
+    assert!(!path.exists());
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+    let _ = std::fs::remove_dir_all(&dir);
+}

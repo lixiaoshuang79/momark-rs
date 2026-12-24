@@ -94,5 +94,6 @@ fn bundled_changelogs_are_available_in_both_languages() {
     assert!(versions(&english).contains(&"2.0.0-alpha.3"));
     assert!(versions(&english).contains(&"2.0.0-alpha.4"));
     assert!(versions(&english).contains(&"2.0.0-alpha.5"));
+    assert!(versions(&english).contains(&"2.0.0-alpha.6"));
     assert_ne!(english, chinese);
 }

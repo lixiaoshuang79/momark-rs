@@ -413,3 +413,88 @@ fn embed_frame_meta_is_written_back_before_the_block() {
     assert!(doc_text(&app).contains("h=400"));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// 慢速远程图片下载进行中切换标签再切回：同一张图只下载一次，返回后图片正常显示。
+#[test]
+fn switching_tabs_during_a_slow_remote_download_keeps_the_image() {
+    use crate::app::preview::markdown::{ImageSlot, image_path};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let hits = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&hits);
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { break };
+            let counter = Arc::clone(&counter);
+            std::thread::spawn(move || {
+                use std::io::{Read, Write};
+                let mut buf = [0u8; 1024];
+                let _ = stream.read(&mut buf);
+                let index = counter.fetch_add(1, Ordering::SeqCst);
+                if index > 0 {
+                    // 重复请求立即失败：旧实现里它会先把新槽位标成「读取失败」。
+                    let _ = stream.write_all(
+                        b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    );
+                    let _ = stream.flush();
+                    return;
+                }
+                // 模拟慢速网络：响应前等待一段时间，留出切换标签的窗口。
+                std::thread::sleep(std::time::Duration::from_millis(600));
+                let body = r##"<svg xmlns="http://www.w3.org/2000/svg" width="120" height="80"><rect width="120" height="80" fill="#38f"/></svg>"##;
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: image/svg+xml\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.flush();
+            });
+        }
+    });
+    let url = format!("http://{addr}/pic.svg");
+    let dir = sample_folder("md-remote-switch");
+    let report = dir.join("report.md");
+    let other = dir.join("other.md");
+    std::fs::write(
+        &report,
+        format!("<p align=\"center\"><img src=\"{url}\" width=\"26%\"></p>\n"),
+    )
+    .unwrap();
+    std::fs::write(&other, "另一篇文档\n").unwrap();
+
+    let mut app = blank_app(false);
+    app.open_path(&report);
+    paint(&mut app);
+    app.set_preview_mode(PreviewMode::Preview);
+    paint(&mut app);
+    // 等第一个下载请求到达服务端，再在它返回之前切到另一篇文档并切回。
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while hits.load(Ordering::SeqCst) == 0 && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(hits.load(Ordering::SeqCst) >= 1, "下载请求没有发出");
+    app.open_path(&other);
+    paint(&mut app);
+    app.activate_tab(0);
+    paint(&mut app);
+    settle(&mut app);
+
+    let cached = image_path(Some(&report), &url, true).unwrap();
+    assert_eq!(hits.load(Ordering::SeqCst), 1, "同一张图只应下载一次");
+    match app.preview.markdown.images.get(&cached) {
+        Some(ImageSlot::Ready { pixels, .. }) => assert!(!pixels.is_empty(), "图片应已绘制"),
+        Some(ImageSlot::Failed) => panic!("图片被标成读取失败"),
+        Some(ImageSlot::Loading) => panic!("图片仍在加载"),
+        None => panic!("图片槽位不存在"),
+    }
+    let laid = app.preview.markdown.session.layout.as_ref().unwrap();
+    assert!(
+        !laid.text(0, laid.chars()).contains("图片"),
+        "不应显示「图片」替代文字"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

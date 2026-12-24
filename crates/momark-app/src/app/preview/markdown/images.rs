@@ -1,6 +1,8 @@
 //! Markdown 预览中的图片：后台读取与解码、按显示大小绘制，以及释放屏幕之外的图片数据。
 
 use std::collections::VecDeque;
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::{Condvar, Mutex, OnceLock, PoisonError};
 
 use super::*;
 
@@ -885,10 +887,30 @@ impl App {
 const REMOTE_CACHE: &str = "momark-markdown-images";
 
 /// 下载一张图片的最长等待时间（秒），传给 `curl` 的 `--max-time`。
-const REMOTE_TIMEOUT: &str = "20";
+const REMOTE_TIMEOUT: &str = "30";
 
 /// 单张图片的最大下载大小（字节，20 MB），传给 `curl` 的 `--max-filesize`。
 const REMOTE_MAX: &str = "20000000";
+
+/// 下载失败后的重试次数（不含首次）与重试间隔。
+#[cfg(not(target_arch = "wasm32"))]
+const REMOTE_RETRIES: u32 = 1;
+#[cfg(not(target_arch = "wasm32"))]
+const REMOTE_RETRY_DELAY: std::time::Duration = std::time::Duration::from_millis(400);
+
+/// 正在下载的缓存文件：同一个文件同时只由一个线程下载，其余请求等待这次下载的结果。
+///
+/// 切换文档或标签会清空图片槽位，但已经发出的下载不会取消。若回到文档时为同一张图再起一次
+/// `curl`，两份下载互相拖慢，其中一份超时失败的结果还会把新槽位标成永久「读取失败」。
+#[cfg(not(target_arch = "wasm32"))]
+static DOWNLOADS: OnceLock<Mutex<HashMap<PathBuf, Arc<DownloadGate>>>> = OnceLock::new();
+
+/// 一次进行中的下载：完成后把结果交给所有等待者。
+#[cfg(not(target_arch = "wasm32"))]
+struct DownloadGate {
+    result: Mutex<Option<Result<(), String>>>,
+    done: Condvar,
+}
 
 /// 在途绘制是否已经超时：登记了尺寸，提交时刻距今达到 [`DRAW_TIMEOUT`]。
 fn draw_stalled(
@@ -1050,9 +1072,9 @@ const CACHE_MAX: u64 = 200 * 1024 * 1024;
 ///
 /// 已下载过时只更新修改时间（清理缓存时据此判断最久未使用的文件）。先写入同目录的临时
 /// 文件，下载完成后再改名，中途失败不会留下不完整的文件。每次启动后首次下载前清理一次缓存
-/// （[`clean_cache`]）。
+/// （[`clean_cache`]）。同一文件的并发请求共用一次下载，失败后自动重试。
 #[allow(clippy::disallowed_methods, reason = "只访问本机：图片缓存在本机")]
-fn download(url: &str, path: &Path) -> Result<(), String> {
+pub(super) fn download(url: &str, path: &Path) -> Result<(), String> {
     #[cfg(target_arch = "wasm32")]
     {
         let _ = (url, path);
@@ -1066,18 +1088,77 @@ fn download(url: &str, path: &Path) -> Result<(), String> {
         static CLEANED: std::sync::Once = std::sync::Once::new();
         CLEANED.call_once(|| clean_cache(dir, web_time::SystemTime::now()));
         if path.is_file() {
-            if let Ok(file) = std::fs::File::options().write(true).open(path) {
-                let _ = file.set_modified(std::time::SystemTime::now());
-            }
+            touch_cached(path);
             return Ok(());
         }
-        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
+        let gates = DOWNLOADS.get_or_init(|| Mutex::new(HashMap::new()));
+        let (gate, owner) = {
+            let mut gates = gates.lock().unwrap_or_else(PoisonError::into_inner);
+            match gates.get(path) {
+                Some(gate) => (Arc::clone(gate), false),
+                None => {
+                    let gate = Arc::new(DownloadGate {
+                        result: Mutex::new(None),
+                        done: Condvar::new(),
+                    });
+                    gates.insert(path.to_path_buf(), Arc::clone(&gate));
+                    (gate, true)
+                }
+            }
+        };
+        if !owner {
+            let mut result = gate.result.lock().unwrap_or_else(PoisonError::into_inner);
+            while result.is_none() {
+                result = gate
+                    .done
+                    .wait(result)
+                    .unwrap_or_else(PoisonError::into_inner);
+            }
+            let result = result.clone().unwrap_or(Ok(()));
+            if result.is_ok() {
+                touch_cached(path);
+            }
+            return result;
         }
-        static PART_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let result = fetch(url, path, dir);
+        {
+            let mut slot = gate.result.lock().unwrap_or_else(PoisonError::into_inner);
+            *slot = Some(result.clone());
+            gate.done.notify_all();
+        }
+        let mut gates = gates.lock().unwrap_or_else(PoisonError::into_inner);
+        if gates.get(path).is_some_and(|g| Arc::ptr_eq(g, &gate)) {
+            gates.remove(path);
+        }
+        result
+    }
+}
+
+/// 更新缓存文件的修改时间，清理缓存时据此判断最久未使用的文件。
+#[cfg(not(target_arch = "wasm32"))]
+#[allow(clippy::disallowed_methods, reason = "只访问本机：图片缓存在本机")]
+fn touch_cached(path: &Path) {
+    if let Ok(file) = std::fs::File::options().write(true).open(path) {
+        let _ = file.set_modified(std::time::SystemTime::now());
+    }
+}
+
+/// 实际下载缓存文件：失败后按 [`REMOTE_RETRIES`] 重试，返回最后一次失败的原因。
+#[cfg(not(target_arch = "wasm32"))]
+#[allow(clippy::disallowed_methods, reason = "只访问本机：图片缓存在本机")]
+fn fetch(url: &str, path: &Path, dir: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
+    }
+    static PART_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let mut last = t!("preview-markdown-download-failed").to_owned();
+    for attempt in 0..=REMOTE_RETRIES {
+        if attempt > 0 {
+            std::thread::sleep(REMOTE_RETRY_DELAY * attempt);
+        }
         let seq = PART_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let part = path.with_extension(format!("part{}-{seq}", std::process::id()));
         let mut command = crate::web::curl();
@@ -1100,13 +1181,27 @@ fn download(url: &str, path: &Path) -> Result<(), String> {
             .args(["--", url])
             .stdin(std::process::Stdio::null())
             .stderr(std::process::Stdio::null());
-        let status = command.status().map_err(|e| e.to_string())?;
-        if !status.success() {
-            let _ = std::fs::remove_file(&part);
-            return Err(t!("preview-markdown-download-failed").to_owned());
+        match command.status() {
+            Ok(status) if status.success() => {
+                match momark_config::files::replace_file(&part, path) {
+                    Ok(()) => return Ok(()),
+                    Err(e) => {
+                        let _ = std::fs::remove_file(&part);
+                        last = e.to_string();
+                    }
+                }
+            }
+            Ok(_) => {
+                let _ = std::fs::remove_file(&part);
+                last = t!("preview-markdown-download-failed").to_owned();
+            }
+            Err(e) => {
+                let _ = std::fs::remove_file(&part);
+                last = e.to_string();
+            }
         }
-        momark_config::files::replace_file(&part, path).map_err(|e| e.to_string())
     }
+    Err(last)
 }
 
 /// 删除 `dir` 中超过 [`CACHE_AGE`] 未使用的图片，以及超过一小时未下载完成的临时文件；

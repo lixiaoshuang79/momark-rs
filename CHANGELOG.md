@@ -1,3 +1,9 @@
+## 2.0.0-alpha.6 · 2026-12-25
+
+### 🐛 Fixed
+
+- Fixed remote images occasionally staying as the "图片" placeholder and never loading: concurrent downloads of the same cached image now share a single request, failed downloads are retried once, and the download timeout has been raised from 20 to 30 seconds.
+
 ## 2.0.0-alpha.5 · 2026-12-24
 
 ### ✨ Feature
