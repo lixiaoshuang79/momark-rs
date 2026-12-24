@@ -113,7 +113,6 @@ impl SettingsPage {
                         t!("settings-section-updates-network"),
                         vec![
                             Setting::CheckUpdates,
-                            Setting::UpdateChannel,
                             Setting::Updates,
                             Setting::SystemProxy,
                             Setting::RemoteImages,

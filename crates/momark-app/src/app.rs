@@ -176,6 +176,9 @@ pub enum UserEvent {
     /// 应用内更新的状态发生变化。
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     UpdateState(crate::momark::UpdateState),
+    /// macOS 内置更新检查的用户主动检查结果：在窗口里用提示条告知（已是最新、发现新版本或失败）。
+    #[cfg(target_os = "macos")]
+    UpdateNotice(crate::momark::UpdateState),
     /// 右键菜单中选中一项，参数是 `AppKit` 菜单项的编号（`tag`）。
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     MenuCommand(isize),

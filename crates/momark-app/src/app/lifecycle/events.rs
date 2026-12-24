@@ -578,6 +578,8 @@ impl App {
             | UserEvent::UpdateFound(_)
             | UserEvent::UpdateTick
             | UserEvent::UpdateState(_) => {}
+            #[cfg(target_os = "macos")]
+            UserEvent::UpdateNotice(state) => self.show_update_result(state),
             UserEvent::Move(paths, dir, never_ask) => self.confirm_move(&paths, &dir, never_ask),
             UserEvent::OpenFolderIn(path, new_window, never_ask) => {
                 self.open_folder_in(&path, new_window, never_ask);

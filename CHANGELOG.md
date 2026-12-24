@@ -1,3 +1,14 @@
+## 2.0.0-alpha.5 · 2026-12-24
+
+### ✨ Feature
+
+- Added update checks. The app queries GitHub Releases at launch and once a day and notifies you when a newer version is available. Results appear in Settings → General → Software Update, the status bar and Help → Check for Updates. Click Update in the status bar to open the release page.
+
+### ⚡ Optimization
+
+- The selection formatting toolbar now enters with a short scale-and-rise fade (180 ms, anchored to the edge nearest the selection), closer to native popovers.
+- Clear Formatting is dimmed and inert when the selection has no formatting, with a tooltip explaining why.
+
 ## 2.0.0-alpha.4 · 2026-12-23
 
 ### 🐛 Fixed

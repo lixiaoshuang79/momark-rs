@@ -217,6 +217,74 @@ fn selecting_text_shows_the_format_toolbar() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// 「清除格式」（工具栏「标注」前一个按钮，图标是带斜线的 T）：纯文本选区时不可用、点击不改
+/// 文字；选区里确实有格式时可用，点击后去掉标记。
+#[test]
+fn clear_format_tool_works_only_on_formatted_selection() {
+    use crate::app::preview::markdown::toolbar::Tool;
+    let (mut app, dir) = live_doc("md-toolbar-clear", "前文\n\n这是一段**强调**的文字。\n");
+    let select = |app: &mut App, needle: &str| {
+        let text = doc_text(app);
+        let at = text.find(needle).unwrap();
+        let doc = app.editor.active_mut().unwrap();
+        let rope = doc.text().rope().unwrap();
+        let (a, b) = (rope.byte_to_char(at), rope.byte_to_char(at + needle.len()));
+        doc.selection = momark_core::Selection::new(a, b);
+        app.start_live_editing();
+        app.offer_selection_toolbar();
+        paint(app);
+    };
+    let clear_rect = |app: &App| {
+        (app.hits.selection_tools.iter())
+            .find(|(_, t)| *t == Tool::ClearFormat)
+            .map(|(r, _)| *r)
+            .expect("工具栏里有清除格式按钮")
+    };
+    // 纯文本选区：按钮不可用（变淡），点击不改动文字。
+    select(&mut app, "这是");
+    assert!(!app.selection_tool_enabled(Tool::ClearFormat));
+    let clear = clear_rect(&app);
+    super::click(&mut app, (clear.x + clear.w / 2.0, clear.y + clear.h / 2.0));
+    paint(&mut app);
+    assert!(doc_text(&app).contains("这是一段**强调**的文字。"));
+    // 带格式的选区：按钮可用，点击后去掉两侧的 **。
+    select(&mut app, "强调");
+    assert!(app.selection_tool_enabled(Tool::ClearFormat));
+    let clear = clear_rect(&app);
+    super::click(&mut app, (clear.x + clear.w / 2.0, clear.y + clear.h / 2.0));
+    paint(&mut app);
+    assert!(!doc_text(&app).contains("**"), "{}", doc_text(&app));
+    assert!(doc_text(&app).contains("这是一段强调的文字。"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 工具栏出现动画的时钟：动画期间 `animating` 为真、照常记录按钮命中；结束后由
+/// `settle_animations` 清除。
+#[test]
+fn selection_toolbar_appear_animation_settles() {
+    use crate::app::animation::{Clock, TOOLBAR_IN};
+    let (mut app, dir) = live_doc("md-toolbar-motion", "前文\n\n这是一段要强调的文字。\n");
+    let text = doc_text(&app);
+    let at = text.find("强调").unwrap();
+    let doc = app.editor.active_mut().unwrap();
+    let rope = doc.text().rope().unwrap();
+    let (a, b) = (rope.byte_to_char(at), rope.byte_to_char(at + "强调".len()));
+    doc.selection = momark_core::Selection::new(a, b);
+    app.start_live_editing();
+    app.offer_selection_toolbar();
+    app.preview.markdown.toolbar_motion = Some(Clock::stopped(TOOLBAR_IN, std::time::Duration::ZERO));
+    assert!(app.preview.markdown.animating());
+    paint(&mut app);
+    assert!(app.hits.selection_card.is_some());
+    app.preview.markdown.toolbar_motion = Some(Clock::stopped(TOOLBAR_IN, TOOLBAR_IN));
+    app.settle_animations();
+    assert!(app.preview.markdown.toolbar_motion.is_none());
+    assert!(!app.preview.markdown.animating());
+    paint(&mut app);
+    assert!(app.hits.selection_card.is_some());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn search_without_workspace_does_not_offer_or_execute_disk_replacements() {
     use crate::app::workspace::global::ResultRow;

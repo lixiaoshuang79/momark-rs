@@ -169,6 +169,7 @@ preview-tool-inline-math = 行内公式
 preview-tool-highlight = 高亮
 preview-tool-link = 链接
 preview-tool-clear-format = 清除格式
+preview-tool-clear-format-disabled = 清除格式（选区内没有格式）
 preview-link-unlink = 取消链接
 
 preview-mermaid-unsupported = 无法绘制这张 Mermaid 图

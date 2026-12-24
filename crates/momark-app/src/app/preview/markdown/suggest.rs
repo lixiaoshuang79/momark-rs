@@ -170,6 +170,7 @@ impl App {
         md.table_selection = None;
         md.toolbar = None;
         md.toolbar_left = None;
+        md.toolbar_motion = None;
         if !keep_block_selection {
             md.blocks.clear_selection();
         }
@@ -188,6 +189,7 @@ impl App {
         let md = &mut self.preview.markdown;
         md.toolbar = None;
         md.toolbar_left = None;
+        md.toolbar_motion = None;
     }
 
     fn clear_inactive_markdown_control(&mut self) {

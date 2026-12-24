@@ -44,7 +44,9 @@ impl MarkdownPreview {
 
     /// 预览是否有正在进行的过渡动画或分帧补排任务。
     pub(crate) fn animating(&self) -> bool {
-        self.catch_up.pending || self.anchor_flash.is_some()
+        self.catch_up.pending
+            || self.anchor_flash.is_some()
+            || self.toolbar_motion.is_some_and(|clock| !clock.done())
     }
 
     /// 清除已经播放完成的预览过渡时钟。
@@ -54,6 +56,9 @@ impl MarkdownPreview {
         }
         if self.motion.as_ref().is_some_and(|m| m.clock.done()) {
             self.motion = None;
+        }
+        if self.toolbar_motion.is_some_and(|clock| clock.done()) {
+            self.toolbar_motion = None;
         }
     }
 

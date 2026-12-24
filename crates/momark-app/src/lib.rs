@@ -29,6 +29,8 @@ mod momark;
 mod portal;
 #[cfg(any(windows, target_os = "macos", test))]
 mod recents;
+#[cfg(all(target_os = "macos", not(target_arch = "wasm32")))]
+mod release_updates;
 mod release_notes;
 mod shell_command;
 mod system;

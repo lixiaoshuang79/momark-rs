@@ -4,7 +4,7 @@
 
 **简体中文** · [English](README.en.md)
 
-**macOS · Apple 芯片 · Alpha**　[DMG](https://github.com/lixiaoshuang79/momark-rs/releases/download/v2.0.0-alpha.4/MoMark-2.0.0-alpha.4-arm64.dmg) · [ZIP](https://github.com/lixiaoshuang79/momark-rs/releases/download/v2.0.0-alpha.4/MoMark-2.0.0-alpha.4-arm64.zip) · [发布说明](https://github.com/lixiaoshuang79/momark-rs/releases/tag/v2.0.0-alpha.4)　·　[下载稳定版](https://github.com/lixiaoshuang79/momark/releases/latest)　·　[插件开发指南](docs/plugin-development.md)
+**macOS · Apple 芯片 · Alpha**　[DMG](https://github.com/lixiaoshuang79/momark-rs/releases/download/v2.0.0-alpha.4/MoMark-2.0.0-alpha.4-arm64.dmg) · [ZIP](https://github.com/lixiaoshuang79/momark-rs/releases/download/v2.0.0-alpha.4/MoMark-2.0.0-alpha.4-arm64.zip) · [发布说明](https://github.com/lixiaoshuang79/momark-rs/releases/tag/v2.0.0-alpha.4)　·　[插件开发指南](docs/plugin-development.md)
 
 </div>
 
@@ -18,7 +18,7 @@
 
 编辑区直接绘制文字、表格和选区。应用包省去了整套 Chromium 运行时。需要打开网页或运行内嵌原型时，相关插件再调用 macOS 自带的 WKWebView。
 
-| 同一台 Apple M4 Mac | Electron 版 | Rust 原生版 | 减少 |
+| 同一台 Apple M4 Mac | 旧版 | 现在 | 减少 |
 | :--- | ---: | ---: | ---: |
 | 应用体积 | 389.3 MiB | **15.6 MiB** | 96.0% |
 | ZIP 下载体积 | 153.3 MiB | **9.0 MiB** | 94.1% |
@@ -82,9 +82,9 @@
 
 ## 安装与构建
 
-原生版处于 **Alpha** 阶段，适用于搭载 Apple 芯片、运行 macOS 13 或更高版本的 Mac。测试前请备份重要文稿和标注；原生版与 Electron 版共用标注数据。
+墨记目前处于 **Alpha** 阶段，适用于搭载 Apple 芯片、运行 macOS 13 或更高版本的 Mac。测试前请备份重要文稿和标注。
 
-打开 DMG 或解压 ZIP，将「墨记」拖入「应用程序」。首次打开未公证的构建时，请核实下载来源，再到「系统设置 → 隐私与安全性」选择「仍要打开」。日常写作可继续使用[稳定版](https://github.com/lixiaoshuang79/momark/releases/latest)。
+打开 DMG 或解压 ZIP，将「墨记」拖入「应用程序」。首次打开未公证的构建时，请核实下载来源，再到「系统设置 → 隐私与安全性」选择「仍要打开」。
 
 安装 Rust 和 Xcode 命令行工具后，在仓库根目录启动编辑器：
 

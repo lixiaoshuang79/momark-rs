@@ -4,7 +4,7 @@
 
 [简体中文](README.md) · **English**
 
-**macOS · Apple silicon · Alpha**　[DMG](https://github.com/lixiaoshuang79/momark-rs/releases/download/v2.0.0-alpha.4/MoMark-2.0.0-alpha.4-arm64.dmg) · [ZIP](https://github.com/lixiaoshuang79/momark-rs/releases/download/v2.0.0-alpha.4/MoMark-2.0.0-alpha.4-arm64.zip) · [Release notes](https://github.com/lixiaoshuang79/momark-rs/releases/tag/v2.0.0-alpha.4) · [Stable edition](https://github.com/lixiaoshuang79/momark/releases/latest) · [Plugin guide](docs/plugin-development.md)
+**macOS · Apple silicon · Alpha**　[DMG](https://github.com/lixiaoshuang79/momark-rs/releases/download/v2.0.0-alpha.4/MoMark-2.0.0-alpha.4-arm64.dmg) · [ZIP](https://github.com/lixiaoshuang79/momark-rs/releases/download/v2.0.0-alpha.4/MoMark-2.0.0-alpha.4-arm64.zip) · [Release notes](https://github.com/lixiaoshuang79/momark-rs/releases/tag/v2.0.0-alpha.4) · [Plugin guide](docs/plugin-development.md)
 
 </div>
 
@@ -18,7 +18,7 @@ The native edition uses **Rust** to parse, lay out and draw Markdown. On the sam
 
 The editor draws text, tables and selections directly. Removing the bundled Chromium runtime accounts for much of the difference in size. Plugins use the system WKWebView when you open a website or run an embedded prototype.
 
-| Apple M4 Mac | Electron | Native Rust | Reduction |
+| Apple M4 Mac | Previous version | Current | Reduction |
 | :--- | ---: | ---: | ---: |
 | App bundle | 389.3 MiB | **15.6 MiB** | 96.0% |
 | ZIP download | 153.3 MiB | **9.0 MiB** | 94.1% |
@@ -82,9 +82,9 @@ Press `⌥⌘3` to return to the notes. Copy the round of feedback, then compare
 
 ## Install and build
 
-The native alpha targets Apple silicon Macs running macOS 13 or later. Back up important documents and annotations before testing. The native and Electron editions share annotation data.
+MoMark is in alpha, for Apple silicon Macs running macOS 13 or later. Back up important documents and annotations before testing.
 
-Choose an available ZIP or DMG from [Releases](https://github.com/lixiaoshuang79/momark-rs/releases) and drag 墨记 into Applications. For an unnotarized build, verify its source before choosing **Open Anyway** in System Settings → Privacy & Security. The [stable edition](https://github.com/lixiaoshuang79/momark/releases/latest) remains available.
+Choose an available ZIP or DMG from [Releases](https://github.com/lixiaoshuang79/momark-rs/releases) and drag 墨记 into Applications. For an unnotarized build, verify its source before choosing **Open Anyway** in System Settings → Privacy & Security.
 
 With Rust and Xcode Command Line Tools installed, run the editor from the repository root:
 

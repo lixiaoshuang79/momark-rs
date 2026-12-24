@@ -36,7 +36,9 @@ pub use app_menu::{
 pub use default_app::DefaultMarkdownStatus;
 #[cfg_attr(test, allow(unused_imports))]
 pub use default_app::{default_markdown_status, set_default_markdown_app};
-pub(crate) use desktop_menu::{install as install_desktop_menu, refresh as refresh_desktop_menu};
+pub(crate) use desktop_menu::{
+    add_native_update_item, install as install_desktop_menu, refresh as refresh_desktop_menu,
+};
 pub(crate) use dialogs::application_icon_pixels;
 pub use dialogs::{
     AlertButton, MOD_COMMAND, MenuIcon, MenuItem, MenuPlace, Panel, alert, key_equivalent,
@@ -60,9 +62,27 @@ pub use pasteboard::{pasteboard_editor_data, set_pasteboard_png};
 pub use pasteboard::{pasteboard_has_image, pasteboard_png, pasteboard_source};
 pub use recent_documents::sync_recent_documents;
 pub use text_input::{capture_inserted_text, with_inserted_text};
-pub use updates::{
-    check as check_for_updates, set_channel as set_update_channel, start as start_updates,
-};
+pub use updates::start as start_updates;
+
+/// 检查更新：Sparkle 启用时交给它（由它显示更新窗口），否则用内置的发布检查查询 GitHub
+/// Releases，结果写进各窗口共用的 `UpdateState`。
+pub fn check_for_updates(user: bool) {
+    if updates::available() {
+        updates::check(user);
+    } else {
+        crate::release_updates::check(user);
+    }
+}
+
+/// 切换更新通道：只作用于 Sparkle；内置的发布检查始终取最新发布的版本。
+pub fn set_update_channel(channel: momark_config::UpdateChannel) {
+    updates::set_channel(channel);
+}
+
+/// Sparkle 是否启用：决定点状态栏的更新按钮时交给 Sparkle 还是打开发布页。
+pub fn sparkle_available() -> bool {
+    updates::available()
+}
 pub use window::hide_titlebar_separator;
 pub use window::{
     TrafficLights, has_sheet, keep_title_bar_drags, make_invisible, mouse_location,

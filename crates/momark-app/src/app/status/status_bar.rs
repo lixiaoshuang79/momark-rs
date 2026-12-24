@@ -52,7 +52,11 @@ impl App {
         }
         if item == StatusItem::Update {
             #[cfg(target_os = "macos")]
-            crate::macos::check_for_updates(true);
+            if crate::macos::sparkle_available() {
+                crate::macos::check_for_updates(true);
+            } else {
+                self.open_release_download();
+            }
             #[cfg(all(not(target_os = "macos"), not(target_arch = "wasm32")))]
             self.click_update();
             return;
@@ -328,6 +332,39 @@ impl App {
 }
 
 impl App {
+    /// 内置发布检查发现新版本后，点状态栏的更新按钮打开发布页（macOS 没有 Sparkle 时）。
+    #[cfg(target_os = "macos")]
+    pub(in crate::app) fn open_release_download(&mut self) {
+        use crate::momark::UpdateState;
+        let page = match &*self.link.shared.update_state.borrow() {
+            UpdateState::Found(version) => {
+                format!("{}/tag/v{version}", crate::release_notes::RELEASES)
+            }
+            _ => crate::release_notes::RELEASES.to_owned(),
+        };
+        if let Err(e) = crate::system::open_url(&page) {
+            self.flash(t!("preview-markdown-link-open-failed", error = e.to_string()));
+        }
+    }
+
+    /// 用户主动检查更新的结果提示（macOS 内置发布检查）：用提示条告知结果。
+    #[cfg(target_os = "macos")]
+    pub(in crate::app) fn show_update_result(&mut self, state: crate::momark::UpdateState) {
+        use crate::momark::UpdateState;
+        match state {
+            UpdateState::Latest => self.flash(t!("settings-updates-latest")),
+            UpdateState::Found(version) => {
+                self.flash(t!("settings-updates-found", version = version.as_str()))
+            }
+            UpdateState::Failed(Some(failure)) => self.flash(t!(
+                "settings-updates-failed-because",
+                reason = failure.message()
+            )),
+            UpdateState::Failed(None) => self.flash(t!("settings-updates-failed")),
+            _ => {}
+        }
+    }
+
     /// 点了状态栏上的更新提示（macOS 以外的平台）：新版本已经准备好时重新启动，正在下载时不
     /// 处理，否则开始下载安装。不由应用自己更新的安装改为打开下载页，Arch 包和 Scoop 装的提示用各自的命令更新。
     #[cfg(all(not(target_os = "macos"), not(target_arch = "wasm32")))]

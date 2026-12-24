@@ -169,6 +169,7 @@ preview-tool-inline-math = Inline Math
 preview-tool-highlight = Highlight
 preview-tool-link = Link
 preview-tool-clear-format = Clear Formatting
+preview-tool-clear-format-disabled = Clear Formatting (no formatting in selection)
 preview-link-unlink = Unlink
 
 preview-mermaid-unsupported = This Mermaid diagram could not be rendered

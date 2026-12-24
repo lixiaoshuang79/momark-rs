@@ -56,6 +56,10 @@ pub(super) const VIEW_SLIDE: Duration = TAB_SLIDE;
 ///
 /// macOS 系统开关的动画约为 0.2 秒；此处的开关更小，滑动距离更短，因此时长略短。
 pub(super) const SWITCH_SLIDE: Duration = TAB_SLIDE;
+/// 选区格式工具栏出现的动画时长：短促的放大与上浮，与 macOS 浮层菜单的节奏一致。
+pub(crate) const TOOLBAR_IN: Duration = Duration::from_millis(180);
+/// 选区格式工具栏淡入的时长，略短于放大与上浮。
+pub(crate) const TOOLBAR_FADE: Duration = Duration::from_millis(120);
 /// 位置浮窗（定义、用法、书签）出现的动画时长（取自调参）：浮窗从名字一侧滑出并淡入。
 pub(super) const POPUP_IN: Duration = Duration::from_millis(150);
 /// 提示条连续触发时先淡出再重新出现的动画时长（取自调参）。

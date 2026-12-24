@@ -107,9 +107,22 @@ impl App {
             .active()
             .filter(|d| !d.selection.is_empty())
             .map(|d| (d.id, d.selection));
-        self.preview.markdown.toolbar = picked.filter(|_| self.toolbar_supported());
+        let next = picked.filter(|_| self.toolbar_supported());
+        // 从无到有时播放出现动画；工具栏已经显示时（改选区、点了格式按钮）不重播。
+        let appearing = next.is_some() && self.preview.markdown.toolbar.is_none();
+        self.preview.markdown.toolbar = next;
         self.preview.markdown.toolbar_left = None;
+        if next.is_none() {
+            self.preview.markdown.toolbar_motion = None;
+        } else if appearing {
+            self.preview.markdown.toolbar_motion = self.clock(crate::app::animation::TOOLBAR_IN);
+        }
         self.request_redraw();
+    }
+
+    /// 工具栏按钮当前是否可用：「清除格式」只在选区里确实有可清除的格式时可用。
+    pub(crate) fn selection_tool_enabled(&self, tool: Tool) -> bool {
+        tool != Tool::ClearFormat || !self.active_tools().is_empty()
     }
 
     /// 返回显示工具栏的选区；选区已改变时为 `None`。
@@ -178,9 +191,13 @@ impl App {
         if tool == Tool::Annotate {
             self.start_annotation();
             self.preview.markdown.toolbar = None;
+            self.preview.markdown.toolbar_motion = None;
             return;
         }
         if tool == Tool::ClearFormat {
+            if !self.selection_tool_enabled(tool) {
+                return;
+            }
             let left = self.hits.selection_card.map(|card| card.x);
             self.markdown_clear_format();
             self.offer_selection_toolbar();
@@ -197,6 +214,7 @@ impl App {
             None => {
                 self.markdown_link(false);
                 self.preview.markdown.toolbar = None;
+                self.preview.markdown.toolbar_motion = None;
             }
         }
     }

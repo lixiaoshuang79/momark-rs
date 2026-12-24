@@ -365,7 +365,7 @@ impl App {
             let found = proxy.clone();
             let state = proxy.clone();
             let tick = proxy.clone();
-            crate::macos::start_updates(
+            let started = crate::macos::start_updates(
                 move |version| {
                     let _ = found.send_event(UserEvent::UpdateFound(version));
                 },
@@ -376,6 +376,11 @@ impl App {
                     let _ = tick.send_event(UserEvent::UpdateTick);
                 },
             );
+            // 应用包里没有 Sparkle（或未配置更新通道）时，用内置的发布检查查询 GitHub Releases。
+            if !started {
+                crate::release_updates::start(proxy.clone());
+                crate::macos::add_native_update_item();
+            }
 
             let ask = Arc::clone(&self.ask_on_quit);
             crate::macos::intercept_quit(move || {

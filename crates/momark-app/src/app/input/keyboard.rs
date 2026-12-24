@@ -131,6 +131,7 @@ impl App {
             });
             if !copying {
                 self.preview.markdown.toolbar = None;
+                self.preview.markdown.toolbar_motion = None;
             }
         }
         // 窗口内的提示框、菜单与文件抽屉打开时，按键只给它们。

@@ -133,10 +133,14 @@ pub(super) fn draw_tooltip(app: &App, frame: &mut Frame<'_>) {
                 else {
                     return;
                 };
-                (
-                    rect,
-                    crate::layout::with_key(tool.label(), Some(tool.action())),
-                )
+                let label = if tool == crate::app::preview::markdown::toolbar::Tool::ClearFormat
+                    && !app.selection_tool_enabled(tool)
+                {
+                    t!("preview-tool-clear-format-disabled").to_owned()
+                } else {
+                    tool.label().to_owned()
+                };
+                (rect, crate::layout::with_key(&label, Some(tool.action())))
             }
             // Markdown 预览中的链接：提示地址，脚注的编号提示脚注的内容；可编辑的预览中另起一行
             // 说明怎样打开。

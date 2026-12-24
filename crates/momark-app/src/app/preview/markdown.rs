@@ -213,6 +213,8 @@ pub(crate) struct MarkdownPreview {
     /// 鼠标选中文字后的选区，选区不变时显示格式工具栏。
     pub(crate) toolbar: Option<(DocumentId, momark_core::Selection)>,
     pub(crate) toolbar_left: Option<f32>,
+    /// 工具栏刚出现时的过渡时钟（放大、上浮并淡入），结束后为 `None`。
+    pub(crate) toolbar_motion: Option<crate::app::animation::Clock>,
     /// 正文链接的检查结果。
     pub(crate) links: links::LinkChecks,
     /// 右键点击的本地图片文件，供菜单「在新标签中打开图片」使用。
@@ -358,6 +360,7 @@ impl Default for MarkdownPreview {
             links: Default::default(),
             toolbar: None,
             toolbar_left: None,
+            toolbar_motion: None,
             menu_picture: None,
             menu_link: None,
             menu_image: None,
@@ -470,6 +473,7 @@ impl MarkdownPreview {
             self.selection = None;
             self.toolbar = None;
             self.toolbar_left = None;
+            self.toolbar_motion = None;
             self.find_doc = None;
             self.motion = None;
             self.decorations_revision = None;
@@ -637,6 +641,7 @@ impl MarkdownPreview {
         self.suggest.reset_for_doc_change();
         self.toolbar = None;
         self.toolbar_left = None;
+        self.toolbar_motion = None;
         self.selection = None;
         self.find_doc = None;
         self.motion = None;

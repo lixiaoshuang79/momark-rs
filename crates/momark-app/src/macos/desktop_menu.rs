@@ -158,6 +158,60 @@ pub(crate) fn refresh(context: Option<(Context, bool)>, state: impl Fn(Action) -
     }
 }
 
+/// 「帮助」菜单的「检查更新」：交给内置的发布检查（没有 Sparkle 时使用）。
+extern "C-unwind" fn check_updates(_this: *mut AnyObject, _cmd: Sel, _sender: *mut AnyObject) {
+    crate::release_updates::check(true);
+}
+
+/// 在「帮助」菜单的更新日志之后加入「检查更新」；只在没有 Sparkle 时调用一次。
+pub(crate) fn add_native_update_item() {
+    static ADDED: OnceLock<()> = OnceLock::new();
+    if ADDED.set(()).is_err() {
+        return;
+    }
+    let Some(delegate_class) = AnyClass::get(DELEGATE) else {
+        return;
+    };
+    add_method(delegate_class, c"momarkCheckUpdates:", check_updates);
+    // SAFETY: 主线程调用；`NSApplication`、`NSMenu`、`NSMenuItem` 都是公开 API，指针判空后
+    // 再用；菜单项 `alloc` 后交给菜单持有，最后的 `release` 抵消多出的那一次引用。
+    unsafe {
+        let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
+        let Some(app) = app.as_ref() else {
+            return;
+        };
+        let delegate: *mut AnyObject = msg_send![app, delegate];
+        let Some(delegate) = delegate.as_ref() else {
+            return;
+        };
+        let menu: *mut AnyObject = msg_send![app, helpMenu];
+        let Some(menu) = menu.as_ref() else {
+            return;
+        };
+        let Some(title) = ns_string(t!("menu-check-updates")) else {
+            return;
+        };
+        let Some(key) = ns_string("") else {
+            return;
+        };
+        let item: *mut AnyObject = msg_send![class!(NSMenuItem), alloc];
+        let item: *mut AnyObject = msg_send![
+            item,
+            initWithTitle: &*title,
+            action: sel!(momarkCheckUpdates:),
+            keyEquivalent: &*key
+        ];
+        let Some(item) = item.as_ref() else {
+            return;
+        };
+        let () = msg_send![item, setTarget: delegate];
+        // 帮助菜单以快速入门和更新日志开头。
+        let count: isize = msg_send![menu, numberOfItems];
+        let () = msg_send![menu, insertItem: item, atIndex: count.min(2)];
+        let () = msg_send![item, release];
+    }
+}
+
 /// 在原生应用菜单与窗口菜单之间加入编辑器的菜单，并保留系统窗口列表和程序坞行为。
 pub(crate) fn install(run: impl Fn(Action) + Send + Sync + 'static) {
     if HANDLER.set(Box::new(run)).is_err() {

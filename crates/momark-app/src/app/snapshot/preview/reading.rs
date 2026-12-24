@@ -55,7 +55,7 @@ fn release_notes_open_in_a_reading_tab() {
     let doc = app.editor.active().unwrap();
     assert_eq!(doc.name(), momark_i18n::t!("workspace-release-notes-title"));
     assert!(
-        matches!(&doc.reading, Some(momark_editor::Reading::Ready(notes)) if notes.contains("2.0.0-alpha.4"))
+        matches!(&doc.reading, Some(momark_editor::Reading::Ready(notes)) if notes.contains("2.0.0-alpha.5"))
     );
     assert!(doc.readonly && !doc.shows_text() && !doc.can_preview());
     assert_eq!(app.editor.documents.len(), tabs + 1);
