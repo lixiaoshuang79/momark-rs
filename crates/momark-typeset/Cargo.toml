@@ -9,6 +9,7 @@ repository.workspace = true
 homepage.workspace = true
 
 [dependencies]
+serde_yaml = "0.9"
 momark-theme.workspace = true
 momark-emoji.workspace = true
 momark-markdown.workspace = true

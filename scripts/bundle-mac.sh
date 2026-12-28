@@ -17,7 +17,7 @@ cargo build --release -p momark
 APP="dist/墨记.app"
 rm -rf "$APP" && mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp target/release/momark "$APP/Contents/MacOS/momark"
-cp LICENSE LICENSE-APACHE NOTICE.md "$APP/Contents/Resources/"
+cp LICENSE LICENSE-APACHE NOTICE.md NOTICE-MERMAN.md "$APP/Contents/Resources/"
 # 冻结原图是满幅方形，macOS 13–15 的启动台、访达和程序坞不会自动裁圆角：
 # 打包时从冻结原图生成带圆角、留边和阴影的派生图标放进应用包（原图不改动）。
 cargo run --quiet -p xtask -- macos-icon "$APP/Contents/Resources/AppIcon.icns"

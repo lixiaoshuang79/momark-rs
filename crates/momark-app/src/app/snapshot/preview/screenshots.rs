@@ -356,3 +356,24 @@ $$
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+#[test]
+#[ignore = "截图，手动运行"]
+fn shoot_mermaid_custom_colors() {
+    let source = include_str!("../../../../../../testdata/markdown/mermaid-colors.md");
+    for dark in [false, true] {
+        let dir = sample_folder("md-colors");
+        let path = dir.join("流程与时间线.md");
+        std::fs::write(&path, source).unwrap();
+        let mut app = app_with(&path, dark);
+        app.panels.sidebar.legacy_chrome = false;
+        app.restore_panel_width();
+        app.restore_sidebar_for_window();
+        paint(&mut app);
+        app.set_preview_mode(PreviewMode::Preview);
+        settle(&mut app);
+        let theme = if dark { "dark" } else { "light" };
+        shoot(&mut app, &format!("colors-{theme}"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

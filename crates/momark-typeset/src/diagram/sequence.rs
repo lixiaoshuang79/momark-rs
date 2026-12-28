@@ -40,7 +40,19 @@ impl Cx<'_, '_> {
         let names: Vec<Label> = seq
             .actors
             .iter()
-            .map(|a| self.label(&a.label, s, look.text, s * 10.0))
+            .enumerate()
+            .map(|(i, a)| {
+                self.label(
+                    &a.label,
+                    s,
+                    if a.person {
+                        look.text
+                    } else {
+                        look.node(i, Default::default()).text
+                    },
+                    s * 10.0,
+                )
+            })
             .collect();
         let boxes: Vec<(f32, f32)> = seq
             .actors
@@ -351,6 +363,7 @@ impl Cx<'_, '_> {
         out.append(&mut back);
         out.append(&mut front);
         for (i, actor) in seq.actors.iter().enumerate() {
+            let look = look.node(i, Default::default());
             for at in [top, y] {
                 let (w, h) = boxes[i];
                 let rect = Rect::new(x[i] - w / 2.0, at + box_h - h, w, h);

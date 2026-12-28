@@ -14,12 +14,14 @@ use super::{Cx, Env, Flow as Laid, Item, Out, Para, Scroller};
 use momark_render::rounded_outline;
 
 mod class;
+mod colors;
 mod gantt;
 mod git;
 mod kanban;
 mod mindmap;
 mod packet;
 mod pie;
+mod presets;
 mod quadrant;
 mod radar;
 mod rank;
@@ -76,17 +78,16 @@ const PALETTE: [u32; 10] = [
     0xbab0ac,
 ];
 
-/// 第 `k` 种轮流使用的颜色，见 [`PALETTE`]。
-fn palette(k: usize) -> Color {
-    Color::hex(PALETTE[k % PALETTE.len()])
-}
-
 /// 图的配色。
 ///
 /// 各颜色由预览的背景色和正文颜色按比例混合得出，不另设色板：深浅主题使用同一组比例，图与
 /// 正文的明暗、色调保持一致；子图标题使用强调色。
 #[derive(Clone, Copy)]
 pub(crate) struct Look {
+    series: [u32; 12],
+    series_len: usize,
+    primary: mermaid::Paint,
+    stroke_width: Option<f32>,
     /// 节点上的文字颜色。
     text: Color,
     /// 连线上的文字颜色：比节点上的文字浅，区分连线说明与节点内容的主次。
@@ -124,7 +125,13 @@ impl Look {
     /// 与背景几乎无法区分，因此节点底色和子图填充色混入更多正文颜色。
     fn new(text: Color, page: Color, accent: Color, dark: bool) -> Look {
         let ink = |t: f32| mix(page, text, t);
+        let mut series = [0; 12];
+        series[..PALETTE.len()].copy_from_slice(&PALETTE);
         Look {
+            series,
+            series_len: PALETTE.len(),
+            primary: mermaid::Paint::default(),
+            stroke_width: None,
             text,
             soft_text: ink(0.72),
             fill: ink(if dark { 0.07 } else { 0.045 }),
@@ -196,7 +203,7 @@ impl Cx<'_, '_> {
         out: &mut Out,
     ) -> Option<Laid> {
         let diagram = supported(source)?;
-        let look = self.look(env);
+        let look = self.look(env).configured(source, &diagram);
         let (text_len, chars) = (self.text.len(), self.chars);
         let first_item = out.items.len();
         let mut size = self.base * TEXT_RATIO;
@@ -368,7 +375,7 @@ impl Cx<'_, '_> {
         env: Env,
     ) -> Option<(Vec<Item>, f32, f32)> {
         let diagram = supported(source)?;
-        let look = self.look(env);
+        let look = self.look(env).configured(source, &diagram);
         let mut items = Vec::new();
         let size = self.base * TEXT_RATIO * zoom;
         let wrap = if narrow { NARROW_WRAP } else { 1.0 };
@@ -659,10 +666,31 @@ impl Cx<'_, '_> {
         out: &mut Vec<Item>,
     ) -> (f32, f32) {
         let vertical = matches!(f.dir, Dir::Down | Dir::Up);
+        let mut roles = vec![0; f.nodes.len()];
+        for (i, g) in f.groups.iter().enumerate() {
+            for &n in &g.members {
+                roles[n] = i + 1;
+            }
+        }
+        let nodes: Vec<_> = f
+            .nodes
+            .iter()
+            .enumerate()
+            .map(|(i, n)| {
+                let role = match n.shape {
+                    Shape::Diamond => 3,
+                    Shape::Cylinder => 2,
+                    Shape::Stadium | Shape::Circle | Shape::DoubleCircle => 1,
+                    _ => roles[i],
+                };
+                look.node(role, f.styles.node(&n.id))
+            })
+            .collect();
         let labels: Vec<Label> = f
             .nodes
             .iter()
-            .map(|n| self.label(&n.label, s, look.text, s * 14.0 * wrap))
+            .zip(&nodes)
+            .map(|(n, paint)| self.label(&n.label, s, paint.text, s * 14.0 * wrap))
             .collect();
         let sizes: Vec<(f32, f32)> = f
             .nodes
@@ -673,7 +701,19 @@ impl Cx<'_, '_> {
         let edge_labels: Vec<Label> = f
             .edges
             .iter()
-            .map(|e| self.label(&e.label, s * 0.85, look.soft_text, s * 10.0 * wrap.max(0.8)))
+            .enumerate()
+            .map(|(i, e)| {
+                self.label(
+                    &e.label,
+                    s * 0.85,
+                    f.styles
+                        .edge(i)
+                        .color
+                        .map(Color::hex)
+                        .unwrap_or(look.soft_text),
+                    s * 10.0 * wrap.max(0.8),
+                )
+            })
             .collect();
         let titles: Vec<Label> = f
             .groups
@@ -711,7 +751,13 @@ impl Cx<'_, '_> {
                 Some(squared) => squared.clone(),
                 None => curve(&plan, route, f.dir, ends, edge.from == edge.to, s),
             };
-            self.edge(edge, &points, s, look, out);
+            let paint = f.styles.edge(k);
+            let edge_look = Look {
+                line: paint.stroke.map(Color::hex).unwrap_or(look.line),
+                stroke_width: paint.width,
+                ..look
+            };
+            self.edge(edge, &points, s, edge_look, out);
             if !edge.label.is_empty() {
                 let at = label_at.unwrap_or(points[points.len() / 2]);
                 placed.push((k, at, look.behind(route)));
@@ -723,7 +769,7 @@ impl Cx<'_, '_> {
         // 节点画在连线上面。
         for (i, node) in f.nodes.iter().enumerate() {
             let r = rect_of(i);
-            draw_shape(node.shape, r, look, out);
+            draw_shape(node.shape, r, nodes[i], out);
             let (cx, cy) = (r.x + r.w / 2.0, r.y + r.h / 2.0);
             let dy = if node.shape == Shape::Cylinder {
                 cylinder_ry(r.w) / 2.0
@@ -747,10 +793,10 @@ impl Cx<'_, '_> {
         if edge.line == Line::Hidden || points.len() < 2 {
             return;
         }
-        let width = match edge.line {
+        let width = look.stroke_width.unwrap_or(match edge.line {
             Line::Thick => EDGE_THICK,
             _ => EDGE_WIDTH,
-        };
+        });
         let mut points = points.to_vec();
         let len = s * 0.6;
         for (head, at_end) in [(edge.head, true), (edge.tail, false)] {
@@ -973,10 +1019,10 @@ fn ellipse(cx: f32, cy: f32, rx: f32, ry: f32, from: f32, to: f32, n: usize) -> 
 
 /// 画节点的形状（填色和边框）。
 ///
-/// 边框线宽为 1 逻辑像素。
+/// 边框线宽默认为 1 逻辑像素。
 fn draw_shape(shape: Shape, r: Rect, look: Look, out: &mut Vec<Item>) {
     let (fill, border) = (look.fill, look.border);
-    let width = 1.0;
+    let width = look.stroke_width.unwrap_or(1.0);
     let (x0, y0, x1, y1) = (r.x, r.y, r.right(), r.bottom());
     let (cx, cy) = (x0 + r.w / 2.0, y0 + r.h / 2.0);
     let polygon = |points: Vec<(f32, f32)>, out: &mut Vec<Item>| {

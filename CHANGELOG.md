@@ -1,3 +1,11 @@
+## 2.0.2 Alpha · 2026-12-28
+
+### ✨ Feature
+
+- Mermaid now includes eight palettes with light and dark variants. Flowcharts use shape and group colors by default and adjust low-contrast node labels.
+- Customize flowchart nodes and edges with `classDef`, `class`, `:::`, `style` and `linkStyle`. Set category colors for timelines and other charts with `themeVariables`.
+- Native Rust rendering retains diagram search, full-screen zoom and expansion.
+
 ## 2.0.1 Alpha · 2026-12-28
 
 ### ✨ Feature

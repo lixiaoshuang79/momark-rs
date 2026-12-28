@@ -1467,3 +1467,47 @@ fn default_block_margins_align_to_three_rails() {
     assert_eq!(m(&bs[0]), (20.0, 8.0));
     assert_eq!(m(&Block::Rule(None)), (10.0, 10.0));
 }
+
+#[test]
+fn mermaid_styles_reach_shapes_edges_and_searchable_text() {
+    let laid = lay(
+        "```mermaid\n---\nconfig:\n  themeVariables:\n    primaryColor: '#decafe'\n---\nflowchart LR\n A[提交]:::entry --> B[通过]\n classDef entry fill:#123456,color:#ffffff,stroke:#abcdef,stroke-width:3px\n linkStyle 0 stroke:#cd3456,stroke-width:4px\n```",
+        700.0,
+    );
+    let items = &laid[0].0.items;
+    for rgb in [0x123456, 0xdecafe] {
+        assert!(
+            items
+                .iter()
+                .any(|i| matches!(i, Item::Fill {color,..} if *color == Color::hex(rgb)))
+        );
+    }
+    for (rgb, w) in [(0xabcdef, 3.0), (0xcd3456, 4.0)] {
+        assert!(items.iter().any(
+            |i| matches!(i, Item::Path {width,color,..} if *width == w && *color == Color::hex(rgb))
+        ));
+    }
+    assert!(items.iter().any(|i| matches!(i, Item::Text {text,color,..} if text.as_ref()=="提交" && *color == Color::hex(0xffffff))));
+}
+
+#[test]
+fn mermaid_timeline_scales_are_local_to_the_diagram() {
+    let normal = "timeline\n section 复核\n  交付 : 完成";
+    for (prefix, customized) in [
+        (
+            "%%{init: {\"themeVariables\":{\"cScale0\":\"#bc221f\"}}}%%\n",
+            true,
+        ),
+        ("", false),
+    ] {
+        let laid = lay(&format!("```mermaid\n{prefix}{normal}\n```"), 700.0);
+        assert_eq!(
+            laid[0]
+                .0
+                .items
+                .iter()
+                .any(|i| matches!(i, Item::Fill {color,..} if *color == Color::hex(0xbc221f))),
+            customized
+        );
+    }
+}

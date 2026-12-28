@@ -476,3 +476,83 @@ fn flowchart_keeps_unspaced_edge_labels_and_quoted_arrows() {
     let labels: Vec<_> = flow.edges.iter().map(|edge| edge.label.as_str()).collect();
     assert_eq!(labels, ["step-1", "k=1", "驳回", "a --> b"]);
 }
+
+#[test]
+fn parse_color_accepts_hex_rgb_and_named_colors() {
+    assert_eq!(parse_color("#f80"), Some(0xff8800));
+    assert_eq!(parse_color("#F80A"), Some(0xff8800));
+    assert_eq!(parse_color("#3d5a80"), Some(0x3d5a80));
+    assert_eq!(parse_color("rgb(1, 2, 3)"), Some(0x010203));
+    assert_eq!(parse_color("rgba(255 0 128 / 50%)"), Some(0xff0080));
+    assert_eq!(parse_color("rgb(100%, 0%, 50%)"), Some(0xff0080));
+    assert_eq!(parse_color("SteelBlue"), Some(0x4682b4));
+    assert_eq!(parse_color("none"), None);
+    assert_eq!(parse_color("#12"), None);
+}
+
+#[test]
+fn flowchart_styles_resolve_classes_inline_and_direct() {
+    let src = "flowchart LR
+        classDef base fill:#f9f,stroke:#333,stroke-width:2px,color:white
+        classDef default fill:#eee
+        classDef red fill:red
+        class A,B base
+        A --> B
+        B:::red --> C
+        C[丙]:::red
+        style B fill:rgb(0, 128, 0),stroke-width:5px
+        style A color:#0f0
+    ";
+    let s = flow(src).styles;
+    let a = s.node("A");
+    assert_eq!(
+        (a.fill, a.stroke, a.color, a.width),
+        (Some(0xff99ff), Some(0x333333), Some(0x00ff00), Some(2.0))
+    );
+    let b = s.node("B");
+    assert_eq!(
+        (b.fill, b.stroke, b.width),
+        (Some(0x008000), Some(0x333333), Some(5.0))
+    );
+    let c = s.node("C");
+    assert_eq!((c.fill, c.color), (Some(0xff0000), None));
+    assert_eq!(s.node("D"), Paint::default());
+    assert_eq!(s.edge(0), Paint::default());
+}
+
+#[test]
+fn flowchart_link_styles_and_header_semicolons() {
+    let src = "flowchart TD; A --> B; B --> C; C --> D
+        linkStyle default stroke:#999,stroke-width:1px
+        linkStyle 0,2 stroke:orange,stroke-width:3px
+        linkStyle 2 stroke:blue
+        A[开始]:::hot
+        classDef hot fill:tomato
+    ";
+    let f = flow(src);
+    assert_eq!(f.nodes[0].label, "开始");
+    assert_eq!(f.styles.node("A").fill, Some(0xff6347));
+    let e0 = f.styles.edge(0);
+    assert_eq!((e0.stroke, e0.width), (Some(0xffa500), Some(3.0)));
+    let e1 = f.styles.edge(1);
+    assert_eq!((e1.stroke, e1.width), (Some(0x999999), Some(1.0)));
+    let e2 = f.styles.edge(2);
+    assert_eq!((e2.stroke, e2.width), (Some(0x0000ff), Some(3.0)));
+    assert_eq!(f.styles.edge(9), Paint::default());
+}
+
+#[test]
+fn flowchart_styles_are_bounded_and_ignore_bad_values() {
+    let mut src = String::from("flowchart LR\n A --> B\n B --> C\n");
+    src.push_str(" style A stroke-width:1e9,fill:notacolor,stroke:rgb(999,0,0)\n");
+    for i in 0..700 {
+        src.push_str(&format!(" classDef c{i} fill:#000\n"));
+    }
+    src.push_str(" linkStyle 0 stroke-width:-4\n");
+    let f = flow(&src);
+    let a = f.styles.node("A");
+    assert_eq!(a.width, Some(64.0));
+    assert_eq!((a.fill, a.stroke), (None, None));
+    let e0 = f.styles.edge(0);
+    assert_eq!(e0.width, None);
+}

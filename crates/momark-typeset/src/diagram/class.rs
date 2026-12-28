@@ -61,6 +61,7 @@ impl Cx<'_, '_> {
             })
             .collect();
         let flow = Flow {
+            styles: Default::default(),
             dir: c.dir,
             nodes: c.classes.iter().map(|_| plain_node()).collect(),
             edges: c
@@ -184,6 +185,7 @@ impl Cx<'_, '_> {
             })
             .collect();
         let flow = Flow {
+            styles: Default::default(),
             dir: er.dir,
             nodes: er.entities.iter().map(|_| plain_node()).collect(),
             edges: er

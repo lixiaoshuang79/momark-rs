@@ -2,11 +2,14 @@
 //!
 //! 支持的图：流程图（`graph`、`flowchart`，含 `subgraph`）、状态图（`stateDiagram`）、时序图
 //! （`sequenceDiagram`）、饼图（`pie`）、类图（`classDiagram`）、实体关系图（`erDiagram`）、
-//! 思维导图（`mindmap`）、Git 提交图（`gitGraph`）和甘特图（`gantt`）。样式设置与点击事件被
-//! 忽略，其余种类的图返回 [`Diagram::Unsupported`]。
+//! 思维导图（`mindmap`）、Git 提交图（`gitGraph`）和甘特图（`gantt`）。流程图解析节点和边的样式。
+//! 点击事件忽略，未支持的图返回 [`Diagram::Unsupported`]。
 
 use std::collections::HashMap;
 
+mod styles;
+pub use styles::{FlowStyles, Paint, parse_color};
+use styles::{MAX_INLINE_CLASSES, StyleSheet, style_statement};
 mod class;
 mod er;
 mod gantt;
@@ -198,6 +201,8 @@ pub struct Flow {
     pub edges: Vec<Edge>,
     /// `subgraph` 的外框。
     pub groups: Vec<Group>,
+    /// 节点与连线的样式（`classDef`、`class`、`style`、`linkStyle`）。
+    pub styles: FlowStyles,
 }
 
 /// 时序图的参与者。
@@ -332,7 +337,13 @@ pub fn parse(source: &str) -> Option<Diagram> {
     Some(match kind {
         "gitGraph" | "gitGraph:" => Diagram::Git(git::parse(args, &rest)?),
         "graph" | "flowchart" | "flowchart-elk" => {
-            Diagram::Flow(flowchart(direction(args.trim()), &rest)?)
+            // 头行可以用分号接语句：`flowchart LR; A-->B; style A fill:#f00`。
+            let (head, tail) = args.split_once(';').unwrap_or((args, ""));
+            let mut lines = rest;
+            if !tail.trim().is_empty() {
+                lines.insert(0, tail.trim());
+            }
+            Diagram::Flow(flowchart(direction(head.trim()), &lines)?)
         }
         "stateDiagram" | "stateDiagram-v2" => Diagram::Flow(state(&rest)?),
         "sequenceDiagram" => {
@@ -453,9 +464,11 @@ fn flowchart(dir: Dir, lines: &[&str]) -> Option<Flow> {
             nodes: Vec::new(),
             edges: Vec::new(),
             groups: Vec::new(),
+            styles: FlowStyles::default(),
         },
         open: Vec::new(),
         ids: HashMap::new(),
+        sheet: StyleSheet::default(),
     };
     for line in lines {
         for statement in line.split(';') {
@@ -472,6 +485,8 @@ struct FlowBuilder {
     /// 节点名到 [`Flow::nodes`] 中序号的对应关系。
     ///
     ids: HashMap<String, usize>,
+    /// 样式语句，解析结束时汇总成 [`Flow::styles`]。
+    sheet: StyleSheet,
 }
 
 impl FlowBuilder {
@@ -487,6 +502,7 @@ impl FlowBuilder {
             g.members.dedup();
         }
         self.flow.groups.retain(|g| !g.members.is_empty());
+        self.flow.styles = self.sheet.build(&self.flow);
         Some(self.flow)
     }
 
@@ -515,6 +531,9 @@ impl FlowBuilder {
         if s.is_empty() {
             return;
         }
+        if style_statement(&mut self.sheet, s) {
+            return;
+        }
         let word = s.split_whitespace().next().unwrap_or("");
         match word {
             "subgraph" => {
@@ -535,8 +554,7 @@ impl FlowBuilder {
                 self.open.pop();
                 return;
             }
-            "classDef" | "class" | "style" | "linkStyle" | "click" | "direction" | "accTitle"
-            | "accDescr" => return,
+            "click" | "direction" | "accTitle" | "accDescr" => return,
             _ => {}
         }
         // 一串：节点组 (连线 节点组)*。
@@ -597,8 +615,24 @@ impl FlowBuilder {
             node.label = label(text);
             rest = after;
         }
-        if let Some(after) = rest.strip_prefix(":::") {
-            rest = &after[id_end(after)..];
+        if let Some(mut after) = rest.strip_prefix(":::") {
+            let mut classes = Vec::new();
+            while classes.len() < MAX_INLINE_CLASSES {
+                let n = id_end(after);
+                if n == 0 {
+                    break;
+                }
+                classes.push(after[..n].to_owned());
+                after = &after[n..];
+                match after.strip_prefix(',') {
+                    Some(next) => after = next,
+                    None => break,
+                }
+            }
+            if !classes.is_empty() {
+                self.sheet.assign_inline(id, classes);
+            }
+            rest = after;
         }
         Some((i, rest))
     }
@@ -796,9 +830,11 @@ fn state(lines: &[&str]) -> Option<Flow> {
             nodes: Vec::new(),
             edges: Vec::new(),
             groups: Vec::new(),
+            styles: FlowStyles::default(),
         },
         open: Vec::new(),
         ids: HashMap::new(),
+        sheet: StyleSheet::default(),
     };
     // `[*]` 在每层框里各是一对开始、结束。
     let mut scope = String::new();
@@ -833,11 +869,10 @@ fn state(lines: &[&str]) -> Option<Flow> {
             scope = scopes.pop().unwrap_or_default();
             continue;
         }
-        if line == "--"
-            || line.starts_with("note ")
-            || line.starts_with("classDef ")
-            || line.starts_with("class ")
-        {
+        if style_statement(&mut b.sheet, line) {
+            continue;
+        }
+        if line == "--" || line.starts_with("note ") {
             continue;
         }
         if let Some(rest) = line.strip_prefix("state ") {

@@ -1771,6 +1771,7 @@ dependencies = [
  "momark-render",
  "momark-syntax",
  "momark-theme",
+ "serde_yaml",
  "unicode-bidi",
  "unicode-segmentation",
 ]
