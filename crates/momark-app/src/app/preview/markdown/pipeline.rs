@@ -16,8 +16,8 @@ pub(super) enum Done {
     Converted(DocumentId, u64, Result<Converted, String>),
     /// 图片（解析后的本地路径）、探测或读取结果。
     Loaded(PathBuf, Result<images::LoadedImage, String>),
-    /// 图片、按显示大小（物理像素）绘制的像素。
-    Drawn(PathBuf, Arc<Pixels>),
+    /// 图片、请求的显示大小（物理像素）与按该尺寸绘制的像素。
+    Drawn(PathBuf, (u32, u32), Arc<Pixels>),
     /// 图片、未能绘制的大小（物理像素）以及是否因读取或解码文件体失败而中止。
     Undrawn(PathBuf, (u32, u32), bool),
     /// 全屏查看器读取原图完成。
@@ -348,7 +348,7 @@ impl App {
                         continue;
                     }
                 }
-                Done::Drawn(path, drawn) => md.images.finish_draw(&path, drawn),
+                Done::Drawn(path, size, drawn) => md.images.finish_draw(&path, size, drawn),
                 Done::Undrawn(path, size, read_failed) => {
                     md.images.cancel_draw(&path, size, read_failed);
                 }
@@ -373,7 +373,15 @@ impl App {
         &mut self,
         now: web_time::Instant,
     ) -> Option<web_time::Instant> {
-        let due = self.preview.markdown.images.relayout_due()?;
+        // 图片读取完成后的重排，以及等待过久（任务结果未送达）的绘制重试，都按最早的时刻唤醒重绘。
+        let due = self
+            .preview
+            .markdown
+            .images
+            .relayout_due()
+            .into_iter()
+            .chain(self.preview.markdown.images.draw_due())
+            .min()?;
         if now >= due {
             self.request_redraw();
             None

@@ -40,7 +40,7 @@ pub(crate) enum ImageSlot {
 
 /// 一次后台绘制最长等待的时间：超时说明任务已经丢失（线程退出、结果未送达），允许按同一
 /// 尺寸重新提交，避免一张图永久停在「绘制中」。
-const DRAW_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(25);
+pub(super) const DRAW_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 
 /// 切换文档时最多保留的本地图片缓存数量与渲染像素总字节上限。
 const RECENT_IMAGE_SLOTS: usize = 12;
@@ -421,8 +421,11 @@ impl ImagePool {
         self.loaded_since.map(|t| t + IMAGE_LOAD_COALESCE)
     }
 
-    /// 接收后台按目标尺寸绘制完成的像素缓存。
-    pub(super) fn finish_draw(&mut self, path: &Path, drawn: Arc<Pixels>) {
+    /// 接收后台按目标尺寸绘制完成的像素缓存；`size` 是当初请求的尺寸。
+    ///
+    /// 从在途登记里清掉的是请求的尺寸（不是结果的尺寸）：万一结果尺寸对不上，也能结束这一轮等待，
+    /// 由下一帧按实际需要的尺寸重新提交。
+    pub(super) fn finish_draw(&mut self, path: &Path, size: (u32, u32), drawn: Arc<Pixels>) {
         if let Some(ImageSlot::Ready {
             pixels,
             drawing,
@@ -430,15 +433,32 @@ impl ImagePool {
             ..
         }) = self.slots.get_mut(path)
         {
-            let size = (drawn.width, drawn.height);
             drawing.retain(|&d| d != size);
             if drawing.is_empty() {
                 *drawing_at = None;
+            }
+            if (drawn.width, drawn.height) != size {
+                return;
             }
             pixels.retain(|p| (p.width, p.height) != size);
             pixels.insert(0, drawn);
             pixels.truncate(SIZES);
         }
+    }
+
+    /// 返回仍在等待结果、且已到等待上限的绘制任务中最早的时刻；没有在途绘制时为 `None`。
+    pub(crate) fn draw_due(&self) -> Option<web_time::Instant> {
+        self.slots
+            .values()
+            .filter_map(|slot| match slot {
+                ImageSlot::Ready {
+                    drawing,
+                    drawing_at: Some(at),
+                    ..
+                } if !drawing.is_empty() => Some(*at + DRAW_TIMEOUT),
+                _ => None,
+            })
+            .min()
     }
 
     /// 后台重新读取并绘制失败时清除正在绘制的尺寸记录；若因文件体损坏而读取失败且尚未缓存任何像素，
@@ -788,6 +808,10 @@ impl App {
     /// 当前尺寸完成后界面重绘，届时仍缺的尺寸再提交。解码后的图片已经释放时
     /// （见 [`Self::release_markdown_images`]）先重新读取。
     pub(crate) fn request_markdown_pixels(&mut self, path: &Path, size: (u32, u32)) {
+        // 尺寸为 0 的项画不出任何东西；提交它只会得到 1×1 的像素，与请求尺寸对不上。
+        if size.0 == 0 || size.1 == 0 {
+            return;
+        }
         let Some(ImageSlot::Ready {
             picture,
             pixels,
@@ -829,7 +853,7 @@ impl App {
                 (None, None) => Err(String::new()),
             };
             let done = match picture {
-                Ok(picture) => Done::Drawn(path, Arc::new(picture.render(size.0, size.1))),
+                Ok(picture) => Done::Drawn(path, size, Arc::new(picture.render(size.0, size.1))),
                 Err(_) => Done::Undrawn(path, size, true),
             };
             if sender.send(done).is_ok()

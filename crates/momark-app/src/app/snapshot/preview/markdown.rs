@@ -1094,6 +1094,21 @@ fn stalled_image_draw_is_retried_and_reload_resets_pending_draws() {
             drawing_at: None,
         },
     );
+    // 尺寸为 0 的项不提交绘制：否则结果会是 1×1，与请求的尺寸对不上。
+    app.request_markdown_pixels(&path, (0, 0));
+    let Some(ImageSlot::Ready {
+        drawing,
+        drawing_at,
+        ..
+    }) = app.preview.markdown.images.get(&path)
+    else {
+        panic!("图片不在");
+    };
+    assert!(
+        drawing.is_empty() && drawing_at.is_none(),
+        "零尺寸不提交绘制"
+    );
+
     app.request_markdown_pixels(&path, (100, 50));
     app.request_markdown_pixels(&path, (101, 50));
     let Some(ImageSlot::Ready { drawing, .. }) = app.preview.markdown.images.get(&path) else {
@@ -1101,9 +1116,24 @@ fn stalled_image_draw_is_retried_and_reload_resets_pending_draws() {
     };
     assert_eq!(drawing, &[(100, 50)], "在途绘制未超时前不重复提交");
 
-    // 绘制任务迟迟不回报：超过等待上限后按当前需要的尺寸重新提交。
+    // 在途绘制的等待上限会作为事件循环的唤醒时刻：不依赖用户操作也会在超时后重绘并重试。
+    let now = web_time::Instant::now();
+    let wake = app.markdown_image_tick(now);
+    assert!(
+        wake.is_some_and(|at| at >= now + std::time::Duration::from_secs(10)),
+        "在途绘制应预约超时唤醒: {wake:?}"
+    );
+
+    // 绘制任务迟迟不回报：超过等待上限后唤醒重绘，并按当前需要的尺寸重新提交。
     let long_ago = web_time::Instant::now() - std::time::Duration::from_secs(3600);
-    app.preview.markdown.images.backdate_drawing(&path, long_ago);
+    app.preview
+        .markdown
+        .images
+        .backdate_drawing(&path, long_ago);
+    assert!(
+        app.markdown_image_tick(web_time::Instant::now()).is_none(),
+        "超时后立即要求重绘"
+    );
     app.request_markdown_pixels(&path, (101, 50));
     let Some(ImageSlot::Ready {
         drawing,

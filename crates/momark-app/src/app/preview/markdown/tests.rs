@@ -335,3 +335,60 @@ fn a_failed_download_is_retried_once_and_then_reported() {
     assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn mismatched_draw_result_clears_the_requested_size_instead_of_getting_stuck() {
+    use images::{DRAW_TIMEOUT, ImagePool, ImageSlot};
+
+    let mut pool = ImagePool::default();
+    let p = PathBuf::from("/tmp/mismatched-draw.png");
+    pool.insert_for_test(
+        p.clone(),
+        ImageSlot::Ready {
+            width: 32,
+            height: 16,
+            density: 1,
+            stamp: None,
+            picture: None,
+            pixels: Vec::new(),
+            drawing: Vec::new(),
+            drawing_at: None,
+        },
+    );
+    let now = web_time::Instant::now();
+    pool.begin_drawing_for_test(&p, (100, 50));
+    let due = pool.draw_due().expect("在途绘制应有超时时刻");
+    assert!(due >= now + DRAW_TIMEOUT);
+    assert!(due <= web_time::Instant::now() + DRAW_TIMEOUT);
+
+    // 结果尺寸与请求不符：不写入像素，但必须清掉在途登记，下一帧才能重新请求。
+    pool.finish_draw(
+        &p,
+        (100, 50),
+        Arc::new(Pixels {
+            width: 1,
+            height: 1,
+            rgba: vec![0; 4],
+        }),
+    );
+    assert!(pool.draw_due().is_none(), "在途登记已清除");
+    assert!(
+        matches!(pool.get(&p), Some(ImageSlot::Ready { pixels, drawing, .. }) if pixels.is_empty() && drawing.is_empty())
+    );
+
+    // 尺寸一致时正常写入像素并结束等待。
+    pool.begin_drawing_for_test(&p, (100, 50));
+    pool.finish_draw(
+        &p,
+        (100, 50),
+        Arc::new(Pixels {
+            width: 100,
+            height: 50,
+            rgba: vec![0xff; 100 * 50 * 4],
+        }),
+    );
+    assert!(pool.draw_due().is_none());
+    assert!(
+        matches!(pool.get(&p), Some(ImageSlot::Ready { pixels, .. }) if pixels.len() == 1 && pixels[0].width == 100)
+    );
+}

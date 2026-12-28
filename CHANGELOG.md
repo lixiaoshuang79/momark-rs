@@ -1,3 +1,9 @@
+## 2.0.0-alpha.7 · 2026-12-28
+
+### 🐛 Fixed
+
+- Fixed remote images occasionally staying blank: a pending image draw now wakes the app for a retry when it times out after 15 seconds, zero-size draw requests are ignored, and a draw result whose size differs from the request no longer leaves the draw state stuck.
+
 ## 2.0.0-alpha.6 · 2026-12-25
 
 ### 🐛 Fixed
