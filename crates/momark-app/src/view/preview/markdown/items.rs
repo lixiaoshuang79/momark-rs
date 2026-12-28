@@ -950,7 +950,15 @@ fn draw_text_item(
             && span.source.is_some()
             && live_current != Some((a, b))
         {
-            mark(frame, from + local(a), from + local(b), ctx.selection_color);
+            let span_start = start + span.source_of(text, 0).unwrap_or(0);
+            let span_end = start + span.source_of(text, span.advances.len()).unwrap_or(0);
+            if a < span_end && b > span_start {
+                let l0 = local(a).min(span.advances.len());
+                let l1 = local(b).min(span.advances.len());
+                if l0 < l1 {
+                    mark(frame, from + l0, from + l1, ctx.selection_color);
+                }
+            }
         }
     }
 

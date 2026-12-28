@@ -1372,3 +1372,37 @@ fn search_focus_locates_mermaid_text_in_the_rendered_preview() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// 选区落在段落里时，表格各单元格开头不应出现选区色的竖条。
+#[test]
+fn selection_outside_a_table_does_not_paint_bars_in_its_cells() {
+    let text = "前文段落用来建立选区。\n\n| 类别 | 说明 |\n| --- | --- |\n| **重点** | 使用 `代码` 和普通文字 |\n";
+    let (mut app, dir) = live_doc_momark("md-selection-table-bars", text);
+    paint(&mut app);
+    let hit = app.hits.markdown_tables[0].clone();
+    let color = pixel_argb(app.palette.selection);
+    let table_pixels = |app: &App| -> usize {
+        let image = app.frame.renderer.as_ref().unwrap().image().unwrap();
+        let r = hit.visible;
+        let (x0, y0) = ((r.x * 2.0).max(0.0) as usize, (r.y * 2.0).max(0.0) as usize);
+        let (x1, y1) = (
+            ((r.right() * 2.0) as usize).min(image.width as usize),
+            ((r.bottom() * 2.0) as usize).min(image.height as usize),
+        );
+        (y0..y1)
+            .flat_map(|y| (x0..x1).map(move |x| y * image.width as usize + x))
+            .filter(|&i| image.pixels[i] == color)
+            .count()
+    };
+    assert_eq!(table_pixels(&app), 0, "无选区时表格内不应有选区色");
+    let at = text.find("前文段落").unwrap();
+    let rope = app.editor.active().unwrap().text().rope().unwrap();
+    let (a, b) = (
+        rope.byte_to_char(at),
+        rope.byte_to_char(at + "前文段落".len()),
+    );
+    app.select(a, b);
+    settle(&mut app);
+    assert!(table_pixels(&app) == 0, "选区在段落里时表格内不应出现竖条");
+    let _ = std::fs::remove_dir_all(&dir);
+}

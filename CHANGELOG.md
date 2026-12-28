@@ -1,3 +1,9 @@
+## 2.0.3 Alpha · 2026-12-28
+
+### 🐛 Fixes
+
+- Remove stray selection-colored bars at the start of table cells and inline code fragments in the editable preview.
+
 ## 2.0.2 Alpha · 2026-12-28
 
 ### ✨ Feature
