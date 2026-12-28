@@ -136,7 +136,8 @@ impl App {
         self.config.markdown_selection_toolbar != Some(false)
             && self.markdown_live()
             && self.preview.markdown.session.overlays.is_none()
-            && self.live_leaf().is_none_or(|leaf| leaf.prose)
+            // 表格单元格里的文字同样支持行内格式（由 `inline_format_available` 按单格与分隔行判断）。
+            && self.live_leaf().is_none_or(|leaf| leaf.prose || leaf.table)
             && self.inline_format_available()
     }
 

@@ -1,3 +1,10 @@
+## 2.0.0-alpha.8 · 2026-12-28
+
+### 🐛 Fixed
+
+- Fixed clicking inside an annotation note's inline editor not placing the caret: clicks now position the caret, with drag selection and double-click word selection. The global note field and the note field for new annotations behave the same way.
+- Fixed the selection toolbar not appearing for text selected in Markdown table cells: selections inside table cells now show the formatting and Annotate toolbar, and inline formatting applies normally.
+
 ## 2.0.0-alpha.7 · 2026-12-28
 
 ### 🐛 Fixed

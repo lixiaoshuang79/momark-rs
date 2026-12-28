@@ -687,7 +687,11 @@ impl App {
                     AnnTool::Delete => self.delete_annotation(&id),
                 }
             }
-            H::AnnEditField => self.focus = Focus::AnnotationEdit,
+            H::AnnEditField => {
+                self.focus = Focus::AnnotationEdit;
+                let (x, y) = self.pointer.mouse;
+                self.click_field(x, y);
+            }
             H::AnnEditSave => self.commit_edit_annotation(),
             H::AnnEditCancel => self.cancel_edit_annotation(),
             H::AnnOrphanToggle => {
@@ -706,7 +710,11 @@ impl App {
             H::AnnCopy => self.copy_pending_annotations(),
             H::AnnMenu => self.annotations.ui.menu_open = !self.annotations.ui.menu_open,
             H::AnnMenuArchive(which) => self.archive_annotations_by(which),
-            H::AnnGlobalField => self.focus = Focus::AnnotationGlobal,
+            H::AnnGlobalField => {
+                self.focus = Focus::AnnotationGlobal;
+                let (x, y) = self.pointer.mouse;
+                self.click_field(x, y);
+            }
             H::AnnGlobalSave => self.save_global_note(),
             H::AnnGlobalCancel => self.close_global_note(),
             H::AnnRound(round) => {

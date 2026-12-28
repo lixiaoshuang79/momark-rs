@@ -1167,3 +1167,87 @@ fn web_divider_grabs_inside_the_web_view_area() {
     assert_eq!(app.pointer.drag, Drag::None);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// 双击卡片进入就地编辑后，点进输入框应放置光标（而非保持全选），可直接在原位置插入文字。
+#[test]
+fn clicking_inside_an_annotation_edit_field_places_the_caret_for_in_place_editing() {
+    use winit::event::ElementState;
+    use winit::keyboard::{Key, KeyCode, KeyLocation, PhysicalKey};
+    let dir = search_folder("momark-annotate-edit-caret");
+    let note = dir.join("prd.md");
+    std::fs::write(&note, DOC).unwrap();
+    let store = dir.join("annotations-store");
+    let mut app = app_with(&note, false);
+    app.annotations.use_store_dir(&store);
+    let text = app.editor.active().unwrap().text().rope().unwrap().to_string();
+    let byte = text.find("用户可以").unwrap();
+    let from = text[..byte].chars().count();
+    let to = from + "用户可以在任意页面切换角色".chars().count();
+    app.editor.active_mut().unwrap().selection = momark_core::Selection::new(from, to);
+    app.run_selection_tool(crate::app::preview::markdown::toolbar::Tool::Annotate);
+    let original = "对应文档的gitlab链接，不然不知道说的是什么";
+    app.edit_field(|f| f.insert(original));
+    app.commit_annotation();
+    paint(&mut app);
+
+    // 双击卡片进入就地编辑（初始全选）。
+    let card = app
+        .hits
+        .right_panel
+        .iter()
+        .find(|(_, h)| matches!(h, PanelHit::AnnCard(_)))
+        .map(|(r, _)| *r)
+        .expect("卡片");
+    let (cx, cy) = (card.x + card.w / 2.0, card.y + card.h / 2.0);
+    app.on_mouse_move(cx, cy);
+    for _ in 0..2 {
+        app.on_mouse_down(MouseButton::Left);
+        app.on_mouse_up(MouseButton::Left);
+    }
+    paint(&mut app);
+    assert_eq!(app.focus, Focus::AnnotationEdit);
+    assert_eq!(
+        app.annotations.ui.editing.as_ref().unwrap().1.selection(),
+        (0, original.len())
+    );
+
+    // 点进输入框约三分之一处：光标落在文字中间，选区收起。
+    let field = app
+        .hits
+        .right_panel
+        .iter()
+        .find(|(_, h)| *h == PanelHit::AnnEditField)
+        .map(|(r, _)| *r)
+        .expect("输入框");
+    let (fx, fy) = (field.x + field.w * 0.35, field.y + field.h / 2.0);
+    app.on_mouse_move(fx, fy);
+    app.on_mouse_down(MouseButton::Left);
+    app.on_mouse_up(MouseButton::Left);
+    paint(&mut app);
+    let (_, edit) = app.annotations.ui.editing.as_ref().unwrap();
+    let caret = edit.caret();
+    assert_eq!(edit.selection(), (caret, caret), "点击后应收起选区并放置光标");
+    assert!(caret > 0 && caret < original.len(), "光标应落在文字中间: {caret}");
+
+    // 在光标处键入字符：原文字保留，只插入新字符。
+    let press = crate::app::input::keyboard::KeyPress {
+        state: ElementState::Pressed,
+        logical_key: Key::Character("X".into()),
+        physical_key: PhysicalKey::Code(KeyCode::KeyX),
+        location: KeyLocation::Standard,
+        text: Some("X".to_owned()),
+        repeat: false,
+    };
+    app.on_key_press(&press, "X", None);
+    let updated = app.annotations.ui.editing.as_ref().unwrap().1.text().to_owned();
+    assert_eq!(updated.len(), original.len() + 1);
+    assert!(updated.contains('X'));
+    assert!(updated.starts_with(&original[..caret]));
+    assert!(updated.ends_with(&original[caret..]));
+
+    // 保存按钮生效：写回新文案并收起编辑框。
+    app.click_right_panel(PanelHit::AnnEditSave);
+    assert!(app.annotations.ui.editing.is_none());
+    assert_eq!(app.annotations.current()[0].note, updated);
+    let _ = std::fs::remove_dir_all(&dir);
+}

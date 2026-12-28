@@ -258,6 +258,46 @@ fn clear_format_tool_works_only_on_formatted_selection() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// 表格单元格里选中文字也弹出选区工具栏，并可执行行内格式。
+#[test]
+fn selection_toolbar_appears_inside_a_table_cell() {
+    use crate::app::preview::markdown::toolbar::Tool;
+    let (mut app, dir) = live_doc(
+        "md-toolbar-table",
+        "| 名称 | 说明 |\n| --- | --- |\n| 甲 | 表格里的文字 |\n",
+    );
+    let text = doc_text(&app);
+    let needle = "表格里的文字";
+    let at = text.find(needle).unwrap();
+    let doc = app.editor.active_mut().unwrap();
+    let rope = doc.text().rope().unwrap();
+    let (a, b) = (rope.byte_to_char(at), rope.byte_to_char(at + needle.len()));
+    doc.selection = momark_core::Selection::new(a, b);
+    app.start_live_editing();
+    assert!(
+        app.live_leaf().is_some_and(|leaf| leaf.table),
+        "选区应在表格单元格中"
+    );
+    app.offer_selection_toolbar();
+    paint(&mut app);
+    assert!(app.selection_toolbar().is_some(), "表格选区应显示工具栏");
+    let bold = app
+        .hits
+        .selection_tools
+        .iter()
+        .find(|(_, tool)| *tool == Tool::Bold)
+        .map(|(rect, _)| *rect)
+        .expect("工具栏里有加粗按钮");
+    super::click(&mut app, (bold.x + bold.w / 2.0, bold.y + bold.h / 2.0));
+    paint(&mut app);
+    assert!(
+        doc_text(&app).contains("**表格里的文字**"),
+        "{}",
+        doc_text(&app)
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// 工具栏出现动画的时钟：动画期间 `animating` 为真、照常记录按钮命中；结束后由
 /// `settle_animations` 清除。
 #[test]

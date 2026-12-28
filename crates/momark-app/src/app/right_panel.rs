@@ -608,6 +608,8 @@ impl App {
             PanelHit::AnnotationNote => {
                 if self.annotations.composer.is_some() {
                     self.focus = crate::app::Focus::AnnotationNote;
+                    let (x, y) = self.pointer.mouse;
+                    self.click_field(x, y);
                 }
             }
             PanelHit::AnnotationSave => self.commit_annotation(),
