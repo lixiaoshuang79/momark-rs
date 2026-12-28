@@ -395,11 +395,7 @@ pub(in crate::view) fn draw_scrollbar(
     let look = app.scrollbar_look(area, owner, scroll, thumb.map(|_| track));
 
     if let Some(thumb) = thumb {
-        if app.ui_tokens.is_momark {
-            draw_momark_thumb(frame, app, thumb, look);
-        } else {
-            draw_thumb(frame, &app.palette, thumb, look);
-        }
+        draw_momark_thumb(frame, app, thumb, look);
     }
     look
 }

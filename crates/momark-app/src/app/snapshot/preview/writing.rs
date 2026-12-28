@@ -150,9 +150,6 @@ fn images_resize_by_dragging_the_handle_or_from_the_menu() {
         alt=\"下载\" width=\"300\"></a>\n</p>\n\n![图](wide.png)\n\n后文\n";
     std::fs::write(&path, text).unwrap();
     let mut app = app_with(&path, false);
-    // 通用主题下把手跟着悬停走，不需要先点击选中；墨记主题的点击选中已有专门用例
-    // （`momark_image_toolbar_aligns_images_like_1x`）覆盖。
-    app.ui_tokens.is_momark = false;
     paint(&mut app);
     app.set_preview_mode(PreviewMode::Preview);
     settle(&mut app);
@@ -160,6 +157,10 @@ fn images_resize_by_dragging_the_handle_or_from_the_menu() {
         panic!("画出了三张可调整的图片");
     };
     assert_eq!(button.rect.w, 300.0);
+    // 墨记主题先选中图片，调整把手才可交互（这张图包在链接里，点击会走链接）。
+    app.select_markdown_image(button);
+    paint(&mut app);
+    let button = app.hits.markdown_images[1];
 
     // 居中的图片两侧同时改变：把手左移 80，宽度减少 160。
     let handle = button.handle().unwrap();
@@ -646,19 +647,20 @@ fn source_and_rendering_swap_without_a_jump() {
         "前文\n\n<p align=\"center\">\n  <img src=\"logo.png\" alt=\"logo\" />\n</p>\n\n后文\n";
     std::fs::write(&path, text).unwrap();
     let mut app = app_with(&path, false);
-    // 本用例测的是切源码/切回渲染的过渡动画，走通用主题悬停即点的底部胶囊，
-    // 不涉及墨记点击选中的新步骤。
-    app.ui_tokens.is_momark = false;
     paint(&mut app);
     app.set_preview_mode(PreviewMode::Preview);
     settle(&mut app);
     let image_y = |app: &App| app.hits.markdown_pictures[0].0.y;
     let rendered = image_y(&app);
 
-    // 悬停图片并点击底部胶囊「编辑源码」按钮后块显示原文：第一帧图片位于原处，过渡结束时位于代码框下方。
+    // 单击图片选中后，点击上方工具条的「编辑源码」按钮：第一帧图片位于原处，过渡结束时位于代码框下方。
     let image = app.hits.markdown_images[0];
-    app.on_mouse_move(image.rect.x + 10.0, image.rect.y + 10.0);
+    super::click(
+        &mut app,
+        (image.rect.x + image.rect.w / 2.0, image.rect.y + image.rect.h / 2.0),
+    );
     paint(&mut app);
+    let image = app.hits.markdown_images[0];
     let edit_btn = image
         .overlay_layout(app.preview.markdown.area)
         .unwrap()
@@ -892,10 +894,9 @@ fn slash_commands_work_in_the_editable_preview() {
 #[test]
 fn slash_list_scrolls_and_keeps_fixed_order() {
     use crate::app::preview::markdown::slash::Slash;
-    use crate::app::preview::markdown::suggest::{Hit, SUGGEST_VISIBLE};
+    use crate::app::preview::markdown::suggest::{Hit, quick_insert_layout};
     use winit::keyboard::{Key, NamedKey};
     let (mut app, dir) = source_doc("md-slash-more", "");
-    app.ui_tokens.is_momark = false;
     app.track_suggest();
     let typed = |app: &mut App, text: &str| {
         app.run(momark_editor::Command::Insert(text.into()));
@@ -907,47 +908,47 @@ fn slash_list_scrolls_and_keeps_fixed_order() {
     };
     typed(&mut app, "/");
     let total = app.preview.markdown.suggest.hits.len();
-    assert_eq!(total, 17);
+    assert_eq!(total, 22);
     assert_eq!(
         app.preview.markdown.suggest.hits[..3],
         [
-            Hit::Command(Slash::Heading(1)),
-            Hit::Command(Slash::Heading(2)),
-            Hit::Command(Slash::Heading(3)),
+            Hit::Command(Slash::Paragraph),
+            Hit::Command(Slash::Divider),
+            Hit::Command(Slash::FrontMatter),
         ]
     );
     for _ in 0..12 {
         press(&mut app, NamedKey::ArrowDown);
     }
     paint(&mut app);
-    assert_eq!(app.preview.markdown.suggest.first, 3);
+    assert!(app.preview.markdown.suggest.momark_scroll > 0.0);
     shoot(&mut app, "md-slash-scroll");
     // 滚轮在列表上滚动列表，选中项不变。
     let card = app.hits.suggest_card.unwrap();
     let inside = (card.x + 20.0, card.y + 20.0);
     let target = app.scroll_target_at(inside.0, inside.1);
     app.scroll_target_by(target, inside, false, (0.0, -1000.0));
-    assert_eq!(app.preview.markdown.suggest.first, total - SUGGEST_VISIBLE);
+    let commands = app.quick_insert_commands().unwrap();
+    let (_, content) = quick_insert_layout(&commands);
+    let max = (content - card.h).max(0.0);
+    assert!((app.preview.markdown.suggest.momark_scroll - max).abs() < 0.01);
     assert_eq!(app.preview.markdown.suggest.selected, 12);
-    typed(&mut app, "riqi");
+    typed(&mut app, "biaoge");
     press(&mut app, NamedKey::Enter);
-    let (y, m, d, ..) = crate::system::local_time();
-    let date = format!("{y:04}-{m:02}-{d:02}|");
-    assert_eq!(marked(&app), date);
-    // 执行过日期与表格命令后，`/` 列表仍维持固定的分组顺序，不再按最近使用重排。
+    assert!(app.preview.markdown.table_picker.is_some());
+    assert!(app.table_picker_key(&Key::Named(NamedKey::Enter)));
+    assert!(doc_text(&app).contains("| --- |"));
+    // 执行过表格命令后，`/` 列表仍维持固定的分组顺序，不再按最近使用重排。
     typed(&mut app, "\n\n/");
     let hits = &app.preview.markdown.suggest.hits;
     assert_eq!(
         hits[..3],
         [
-            Hit::Command(Slash::Heading(1)),
-            Hit::Command(Slash::Heading(2)),
-            Hit::Command(Slash::Heading(3)),
+            Hit::Command(Slash::Paragraph),
+            Hit::Command(Slash::Divider),
+            Hit::Command(Slash::FrontMatter),
         ]
     );
-    typed(&mut app, "biaoge");
-    press(&mut app, NamedKey::Enter);
-    assert!(doc_text(&app).contains("|  |  |  |\n| --- | --- | --- |\n|  |  |  |\n|  |  |  |"));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -1252,7 +1253,6 @@ fn markdown_image_hover_actions_and_lightbox_preview() {
     std::fs::write(&md_path, text).unwrap();
 
     let mut app = app_with(&md_path, false);
-    app.ui_tokens.is_momark = false;
     paint(&mut app);
     app.set_preview_mode(PreviewMode::Preview);
     settle(&mut app);
@@ -1261,26 +1261,30 @@ fn markdown_image_hover_actions_and_lightbox_preview() {
     let first = app.hits.markdown_images[0];
     let second = app.hits.markdown_images[1];
 
-    // 1. 悬停第一张图片出现完整四个操作按钮：Edit / Replace / Preview / Delete。
+    // 1. 单击第一张图片选中，出现墨记 1.x 工具条：Edit / Inline / 左中右对齐 / Delete。
     let center = |r: momark_render::Rect| (r.x + r.w / 2.0, r.y + r.h / 2.0);
-    app.on_mouse_move(first.rect.x + 12.0, first.rect.y + 12.0);
+    super::click(&mut app, center(first.rect));
     paint(&mut app);
-    assert_eq!(app.preview.markdown.image_hover, Some(first.rect));
+    assert_eq!(app.preview.markdown.image_selected, Some(first.rect));
+    let first = app.hits.markdown_images[0];
     let overlay = first
         .overlay_layout(area)
-        .expect("悬停图片应当生成操作浮条");
+        .expect("选中的图片应当生成操作工具条");
     let actions: Vec<ImageAction> = overlay.pill_buttons.iter().map(|(_, a)| *a).collect();
     assert_eq!(
         actions,
         vec![
             ImageAction::Edit,
-            ImageAction::Replace,
-            ImageAction::Preview,
+            ImageAction::Inline,
+            ImageAction::AlignLeft,
+            ImageAction::AlignCenter,
+            ImageAction::AlignRight,
+            ImageAction::Delete,
         ]
     );
-    assert!(overlay.delete.is_some());
+    assert!(overlay.delete.is_none());
 
-    // 2. 直接点击图片打开灯箱，支持缩放、1:1、左右切换图库以及点击背景或 Esc 关闭。
+    // 2. 双击图片打开灯箱，支持缩放、1:1、左右切换图库以及点击背景或 Esc 关闭。
     super::click(&mut app, center(first.rect));
     paint(&mut app);
     let view = app
@@ -1333,24 +1337,20 @@ fn markdown_image_hover_actions_and_lightbox_preview() {
     super::click(&mut app, backdrop);
     assert!(app.preview.markdown.diagram.is_none());
 
-    // 点击底部胶囊里的眼睛预览按钮同样打开灯箱，Esc 关闭。
-    app.on_mouse_move(first.rect.x + 12.0, first.rect.y + 12.0);
-    paint(&mut app);
-    let preview_btn = overlay
-        .pill_buttons
-        .iter()
-        .find(|(_, a)| *a == ImageAction::Preview)
-        .unwrap()
-        .0;
-    super::click(&mut app, center(preview_btn));
+    // 再次双击图片打开灯箱，Esc 关闭。
+    super::click(&mut app, center(first.rect));
+    super::click(&mut app, center(first.rect));
     paint(&mut app);
     assert!(app.preview.markdown.diagram.is_some());
     assert!(app.diagram_view_key(&Key::Named(NamedKey::Escape), "", false));
     assert!(app.preview.markdown.diagram.is_none());
 
-    // 3. 点击编辑按钮展开图片源码编辑。
-    app.on_mouse_move(first.rect.x + 12.0, first.rect.y + 12.0);
+    // 3. 单击图片选中后点击「编辑源码」按钮展开图片源码编辑。
+    app.pointer.last_click = None;
+    super::click(&mut app, center(first.rect));
     paint(&mut app);
+    let first_now = app.hits.markdown_images[0];
+    let overlay = first_now.overlay_layout(area).unwrap();
     let edit_btn = overlay
         .pill_buttons
         .iter()
@@ -1383,15 +1383,20 @@ fn markdown_image_hover_actions_and_lightbox_preview() {
     settle(&mut app);
     let _ = second;
 
-    // 5. 点击右上角删除按钮移除第一张图片，不留三连空行，一步撤销恢复。
+    // 5. 单击选中后点击工具条里的删除按钮移除第一张图片，不留三连空行，一步撤销恢复。
     let first_now = app.hits.markdown_images[0];
-    app.on_mouse_move(first_now.rect.x + 12.0, first_now.rect.y + 12.0);
+    app.pointer.last_click = None;
+    super::click(&mut app, center(first_now.rect));
     paint(&mut app);
+    let first_now = app.hits.markdown_images[0];
     let del_btn = first_now
         .overlay_layout(app.preview.markdown.area)
         .unwrap()
-        .delete
-        .unwrap();
+        .pill_buttons
+        .into_iter()
+        .find(|(_, a)| *a == ImageAction::Delete)
+        .unwrap()
+        .0;
     super::click(&mut app, center(del_btn));
     assert_eq!(
         doc_text(&app),
@@ -1429,9 +1434,7 @@ fn lightbox_zoomed_shadow_does_not_bleed_into_sidebar() {
     std::fs::write(&md_path, "# 标题\n\n![宽图](wide.png)\n").unwrap();
 
     let mut app = app_with(&md_path, false);
-    // 本用例测的是灯箱放大后阴影裁剪，与图片工具条触发方式无关；用通用主题让
-    // 单击直接开灯箱。
-    app.ui_tokens.is_momark = false;
+    // 本用例测的是灯箱放大后阴影裁剪；墨记主题下双击图片打开灯箱。
     paint(&mut app);
     app.set_preview_mode(PreviewMode::Preview);
     settle(&mut app);
@@ -1457,6 +1460,7 @@ fn lightbox_zoomed_shadow_does_not_bleed_into_sidebar() {
             .collect()
     };
 
+    super::click(&mut app, center);
     super::click(&mut app, center);
     paint(&mut app);
     app.zoom_diagram(2.5, None);

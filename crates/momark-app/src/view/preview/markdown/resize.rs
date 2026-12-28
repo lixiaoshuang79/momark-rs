@@ -70,7 +70,7 @@ pub(super) fn draw_image_resize(
     if let Some(handle) = image.handle() {
         draw_handle(frame, p, handle, area);
     }
-    if image.momark && image.editable {
+    if image.editable {
         // 墨记 1.x 的顶部工具条由 [`draw_momark_image_toolbar`] 画。
         return;
     }
@@ -133,21 +133,21 @@ fn draw_handle(frame: &mut Frame<'_>, p: &Palette, handle: Rect, area: Rect) {
     frame.rect_clipped(handle, p.text.alpha(p.text.a * 0.35), handle.w / 2.0, area);
 }
 
-/// 当前该显示边框/把手/工具条的图片：墨记可编辑图片靠点击选中
-/// （[`crate::app::preview::markdown::MarkdownPreview::image_selected`]），其余（通用主题、
-/// 或预览态不可编辑的图片）仍沿用悬停（`image_hover`）。
+/// 当前该显示边框/把手/工具条的图片：可编辑图片靠点击选中
+/// （[`crate::app::preview::markdown::MarkdownPreview::image_selected`]），预览态不可编辑的
+/// 图片仍沿用悬停（`image_hover`）。
 fn active_chrome_image(md: &MarkdownPreview, images: &[ImageAt]) -> Option<ImageAt> {
     if let Some(sel) = md.image_selected
         && let Some(image) = images
             .iter()
-            .find(|i| i.rect == sel && i.momark && i.editable)
+            .find(|i| i.rect == sel && i.editable)
     {
         return Some(*image);
     }
     let hovered = md.image_hover?;
     images
         .iter()
-        .find(|i| i.rect == hovered && !(i.momark && i.editable))
+        .find(|i| i.rect == hovered && !i.editable)
         .copied()
 }
 
@@ -169,7 +169,7 @@ pub(in crate::view) fn draw_momark_image_toolbar(
         .hits
         .markdown_images
         .iter()
-        .find(|i| i.rect == sel && i.momark && i.editable)
+        .find(|i| i.rect == sel && i.editable)
         .copied()
 
     else {

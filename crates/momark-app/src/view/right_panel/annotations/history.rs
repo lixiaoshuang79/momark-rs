@@ -71,17 +71,31 @@ pub(super) fn draw_history(
             c.ink,
             clip,
         );
-        let meta = format!(" · {} · {} 条", format_time(group.at), group.items.len());
-        txt(
-            frame,
-            app,
-            (FontKind::Ui, 11.5, None),
-            x + 5.0,
-            head,
-            &meta,
-            c.muted,
-            clip,
-        );
+        let meta_full = format!(" · {} · {} 条", format_time(group.at), group.items.len());
+        let del_w = if hov {
+            frame.measure(FontKind::Ui, 11.0, "整组删除")
+        } else {
+            0.0
+        };
+        let meta_x = x + 5.0;
+        let meta_room = (head.right()
+            - 12.0
+            - if hov { del_w + 8.0 } else { 0.0 }
+            - meta_x)
+            .max(0.0);
+        if meta_room > 4.0 {
+            let meta = ellipsize(frame, FontKind::Ui, 11.5, &meta_full, meta_room);
+            txt(
+                frame,
+                app,
+                (FontKind::Ui, 11.5, None),
+                meta_x,
+                head,
+                &meta,
+                c.muted,
+                clip,
+            );
+        }
         if hov {
             let label = "整组删除";
             let w = frame.measure(FontKind::Ui, 11.0, label);
@@ -123,6 +137,10 @@ pub(super) fn draw_history(
             let row = Rect::new(list.x + 28.0, y - 4.0, list.w - 40.0, 16.0);
             let mut sx = row.x;
             for (text, dot) in &summary {
+                let tw = frame.measure(FontKind::Ui, 11.0, text);
+                if sx + 10.0 + tw > row.right() {
+                    break;
+                }
                 let cy = row.y + row.h / 2.0;
                 frame.rect_clipped(Rect::new(sx, cy - 3.0, 6.0, 6.0), *dot, 3.0, clip);
                 sx = txt(
@@ -209,7 +227,14 @@ fn draw_only_changed_toggle(app: &mut App, frame: &mut Frame<'_>, list: Rect, y:
     }
     outline(frame, r, 6.0, if on { mix(c.accent, 0.4) } else { c.line }, clip);
     let fg = if on { c.accent } else { c.muted };
-    svg_icon(frame, &FUNNEL, (r.x + 12.0, r.y + r.h / 2.0), 11.0, fg, clip);
+    svg_icon(
+        frame,
+        &FUNNEL,
+        (r.x + 4.5, r.y + (r.h - 11.0) / 2.0),
+        11.0,
+        fg,
+        clip,
+    );
     txt(
         frame,
         app,
@@ -253,6 +278,72 @@ enum NowPane<'a> {
     Snippet(Vec<Range<usize>>, &'a HistorySnippet),
 }
 
+/// 「改动」差异行：按和绘制完全相同的宽度规则预先折行，最多 4 行，避免长差异画出
+/// 预留高度之外、压到下方按钮和条目上。
+#[derive(Default)]
+struct DiffLine {
+    pieces: Vec<(momark_annotations::DiffOp, String)>,
+}
+
+const DIFF_MAX_LINES: usize = 4;
+
+fn push_diff_piece(line: &mut DiffLine, op: momark_annotations::DiffOp, ch: char) {
+    if let Some((last, text)) = line.pieces.last_mut()
+        && *last == op
+    {
+        text.push(ch);
+        return;
+    }
+    line.pieces.push((op, ch.to_string()));
+}
+
+fn layout_diff(
+    frame: &mut Frame<'_>,
+    segs: &[momark_annotations::DiffSegment],
+    w: f32,
+) -> Vec<DiffLine> {
+    use momark_annotations::DiffOp;
+    let label_w = frame.measure(FontKind::Ui, 10.5, "改动") + 6.0;
+    let mut lines = vec![DiffLine::default()];
+    let mut cx = label_w.min(w.max(0.0));
+    let mut overflow = false;
+    'outer: for seg in segs {
+        for ch in seg.text.chars() {
+            if ch == '\n' {
+                if lines.len() >= DIFF_MAX_LINES {
+                    overflow = true;
+                    break 'outer;
+                }
+                lines.push(DiffLine::default());
+                cx = 0.0;
+                continue;
+            }
+            let mut buf = [0u8; 4];
+            let s = ch.encode_utf8(&mut buf);
+            let cw = frame.measure(FontKind::Ui, 12.0, s);
+            if cx > 0.0 && cx + cw > w {
+                if lines.len() >= DIFF_MAX_LINES {
+                    overflow = true;
+                    break 'outer;
+                }
+                lines.push(DiffLine::default());
+                cx = 0.0;
+            }
+            push_diff_piece(lines.last_mut().unwrap(), seg.op, ch);
+            cx += cw;
+        }
+    }
+    if overflow {
+        let ell_w = frame.measure(FontKind::Ui, 12.0, "…");
+        if let Some(last) = lines.last_mut()
+            && (last.pieces.is_empty() || cx + ell_w <= w)
+        {
+            push_diff_piece(last, DiffOp::Equal, '…');
+        }
+    }
+    lines
+}
+
 /// 一条历史（1.x `.hc-item`）。返回底 y。
 fn draw_history_item(
     app: &mut App,
@@ -277,20 +368,23 @@ fn draw_history_item(
         ) if i == index
     );
     let global = item.status == HistoryStatus::Global;
-    // 量高度。
+    let single = item.status == HistoryStatus::Unchanged || item.status == HistoryStatus::Pending;
+    // 量高度。只有两侧都会画出对照面板时才分两栏；只有原文已删除时「现在」画固定提示。
     let note_lh = (12.5_f32 * 1.6).round();
     let note = wrap(frame, FontKind::Ui, 12.5, &item.annotation.note, w, 6);
-    let two = list.w >= 460.0 && item.now.is_some() && item.status != HistoryStatus::Unchanged;
+    let has_now_pane = !global
+        && !single
+        && (item.status == HistoryStatus::Deleted || item.now.is_some());
+    let two = list.w >= 460.0 && has_now_pane && item.before.is_some();
     let pane_w = if two { (w - 6.0) / 2.0 } else { w };
     let pane_lh = (12.5_f32 * 1.6).round();
     let pane_lines = |frame: &mut Frame<'_>, snippet: &HistorySnippet| {
-        wrap_snippet(frame, &snippet.inline.text, pane_w - 16.0, 6)
+        wrap_snippet(frame, &snippet.inline, pane_w - 16.0, 6)
     };
     let before = item
         .before
         .as_ref()
         .map(|s| (pane_lines(frame, s), s));
-    let single = item.status == HistoryStatus::Unchanged || item.status == HistoryStatus::Pending;
     let now: Option<NowPane<'_>> = if global || single {
         None
     } else if item.status == HistoryStatus::Deleted {
@@ -301,18 +395,20 @@ fn draw_history_item(
             .map(|s| NowPane::Snippet(pane_lines(frame, s), s))
     };
     let pane_h = |lines: usize| 21.0 + 12.0 + lines as f32 * pane_lh;
+    let before_h = before.as_ref().map_or(0.0, |(l, _)| pane_h(l.len()));
+    let now_h = match &now {
+        Some(NowPane::Deleted) => pane_h(1),
+        Some(NowPane::Snippet(l, _)) => pane_h(l.len()),
+        None => 0.0,
+    };
+    // 两栏并排时高度拉齐，避免左边换行较少时两张卡片底边错位。
+    let pair_h = before_h.max(now_h);
     let mut h = 10.0 + 18.0 + 4.0 + note.len() as f32 * note_lh + 7.0;
     if !global {
-        let bh = before.as_ref().map_or(0.0, |(l, _)| pane_h(l.len()));
-        let nh = match &now {
-            Some(NowPane::Deleted) => pane_h(1),
-            Some(NowPane::Snippet(l, _)) => pane_h(l.len()),
-            None => 0.0,
-        };
         h += if two {
-            bh.max(nh)
+            pair_h
         } else {
-            bh + if now.is_some() { 6.0 + nh } else { 0.0 }
+            before_h + if now.is_some() { 6.0 + now_h } else { 0.0 }
         } + 6.0;
     }
     let diff = item
@@ -320,12 +416,11 @@ fn draw_history_item(
         .as_ref()
         .and_then(|cmp| cmp.diff.clone())
         .filter(|d| !d.is_empty());
-    let diff_lines = diff.as_ref().map(|segs| {
-        let text: String = segs.iter().map(|s| s.text.as_str()).collect();
-        wrap(frame, FontKind::Ui, 12.0, &format!("改动  {text}"), w, 4).len()
-    });
-    if let Some(n) = diff_lines {
-        h += n as f32 * (12.0_f32 * 1.7).round() + 6.0;
+    let diff_layout = diff
+        .as_ref()
+        .map(|segs| layout_diff(frame, segs, w));
+    if let Some(lines) = &diff_layout {
+        h += lines.len() as f32 * (12.0_f32 * 1.7).round() + 6.0;
     }
     h += 21.0 + 10.0;
     let rect = Rect::new(list.x, y, list.w, h.round());
@@ -387,6 +482,9 @@ fn draw_history_item(
         }
         for f in facets {
             let fw = frame.measure(FontKind::Ui, 11.0, &f) + 12.0;
+            if tx + fw > x + w {
+                break;
+            }
             let r = Rect::new(tx, top.y, fw, 18.0);
             frame.rect_clipped(r, c.hover, 4.0, clip);
             txt(
@@ -447,25 +545,39 @@ fn draw_history_item(
                 0.0,
                 clip,
             );
-            txt(
-                frame,
-                app,
-                (FontKind::Ui, 10.5, None),
-                lab.x + 8.0,
-                lab,
-                label,
-                c.faint,
-                clip,
-            );
-            if !kind.is_empty() {
-                let kw = frame.measure(FontKind::Ui, 10.5, kind);
+            let inner = (lab.w - 16.0).max(0.0);
+            let kind_text = if kind.is_empty() {
+                String::new()
+            } else {
+                ellipsize(frame, FontKind::Ui, 10.5, kind, inner * 0.45)
+            };
+            let kw = if kind_text.is_empty() {
+                0.0
+            } else {
+                frame.measure(FontKind::Ui, 10.5, &kind_text)
+            };
+            let label_room = (inner - if kw > 0.0 { kw + 8.0 } else { 0.0 }).max(0.0);
+            if label_room > 4.0 {
+                let label_text = ellipsize(frame, FontKind::Ui, 10.5, label, label_room);
+                txt(
+                    frame,
+                    app,
+                    (FontKind::Ui, 10.5, None),
+                    lab.x + 8.0,
+                    lab,
+                    &label_text,
+                    c.faint,
+                    clip,
+                );
+            }
+            if !kind_text.is_empty() {
                 txt(
                     frame,
                     app,
                     (FontKind::Ui, 10.5, None),
                     lab.right() - 8.0 - kw,
                     lab,
-                    kind,
+                    &kind_text,
                     c.muted,
                     clip,
                 );
@@ -481,7 +593,12 @@ fn draw_history_item(
         let mut py = ny;
         let mut bottom = ny;
         if let Some((lines, snippet)) = &before {
-            let r = Rect::new(px, py, pane_w, pane_h(lines.len()));
+            let r = Rect::new(
+                px,
+                py,
+                pane_w,
+                if two { pair_h } else { pane_h(lines.len()) },
+            );
             let content = draw_shell(app, frame, r, before_label, &snippet.kind, false, false);
             let mut ly = content.y;
             for range in lines {
@@ -498,7 +615,7 @@ fn draw_history_item(
         }
         match &now {
             Some(NowPane::Deleted) => {
-                let r = Rect::new(px, py, pane_w, pane_h(1));
+                let r = Rect::new(px, py, pane_w, if two { pair_h } else { pane_h(1) });
                 let content = draw_shell(app, frame, r, "现在", "", true, true);
                 txt(
                     frame,
@@ -518,7 +635,12 @@ fn draw_history_item(
                 } else {
                     "现在"
                 };
-                let r = Rect::new(px, py, pane_w, pane_h(lines.len()));
+                let r = Rect::new(
+                    px,
+                    py,
+                    pane_w,
+                    if two { pair_h } else { pane_h(lines.len()) },
+                );
                 let content = draw_shell(app, frame, r, label, &snippet.kind, false, true);
                 let mut ly = content.y;
                 for range in lines {
@@ -532,34 +654,32 @@ fn draw_history_item(
         }
         ny = bottom + 6.0;
     }
-    if let Some(segs) = diff {
+    if let Some(lines) = &diff_layout {
         let lh = (12.0_f32 * 1.7).round();
-        let mut row = Rect::new(x, ny, w, lh);
-        let mut cx = txt(
-            frame,
-            app,
-            (FontKind::Ui, 10.5, None),
-            x,
-            row,
-            "改动",
-            c.faint,
-            clip,
-        ) + 6.0;
-        for seg in segs {
-            let (fg, bg) = match seg.op.as_i8() {
-                -1 => (c.danger, Some(mix(c.danger, 0.10))),
-                1 => (c.ink, Some(mix(c.success, 0.20))),
-                _ => (c.muted, None),
-            };
-            for ch in seg.text.chars() {
-                let s = ch.to_string();
-                let cw = frame.measure(FontKind::Ui, 12.0, &s);
-                if cx + cw > x + w {
-                    row.y += lh;
-                    cx = x;
-                }
+        for (i, line) in lines.iter().enumerate() {
+            let row = Rect::new(x, ny + i as f32 * lh, w, lh);
+            let mut cx = x;
+            if i == 0 {
+                cx = txt(
+                    frame,
+                    app,
+                    (FontKind::Ui, 10.5, None),
+                    cx,
+                    row,
+                    "改动",
+                    c.faint,
+                    clip,
+                ) + 6.0;
+            }
+            for (op, text) in &line.pieces {
+                let (fg, bg) = match op.as_i8() {
+                    -1 => (c.danger, Some(mix(c.danger, 0.10))),
+                    1 => (c.ink, Some(mix(c.success, 0.20))),
+                    _ => (c.muted, None),
+                };
+                let pw = frame.measure(FontKind::Ui, 12.0, text);
                 if let Some(bg) = bg {
-                    frame.rect_clipped(Rect::new(cx, row.y + 2.0, cw, lh - 4.0), bg, 2.0, clip);
+                    frame.rect_clipped(Rect::new(cx, row.y + 2.0, pw, lh - 4.0), bg, 2.0, clip);
                 }
                 txt(
                     frame,
@@ -567,22 +687,22 @@ fn draw_history_item(
                     (FontKind::Ui, 12.0, None),
                     cx,
                     row,
-                    &s,
+                    text,
                     fg,
                     clip,
                 );
-                if seg.op.as_i8() == -1 {
+                if op.as_i8() == -1 {
                     frame.rect_clipped(
-                        Rect::new(cx, row.y + lh / 2.0, cw, 1.0),
+                        Rect::new(cx, row.y + lh / 2.0, pw, 1.0),
                         mix(c.danger, 0.7),
                         0.0,
                         clip,
                     );
                 }
-                cx += cw;
+                cx += pw;
             }
         }
-        ny = row.bottom() + 6.0;
+        ny += lines.len() as f32 * lh + 6.0;
     }
     // 底部按钮：定位、恢复、删除。
     let mut bx = x;
@@ -621,24 +741,53 @@ fn draw_history_item(
     rect.bottom()
 }
 
-/// 按宽度折行，返回各行在 `text` 里的字节区间（而非拷贝出的文字），供绘制时按原样式分段绘制；
-/// 超过 `max` 行时直接截断（标注段上下文本来就短，极少触发，不另外补「…」）。
-fn wrap_snippet(frame: &mut Frame<'_>, text: &str, w: f32, max: usize) -> Vec<Range<usize>> {
+/// 按宽度折行，返回各行在 `inline.text` 里的字节区间（而非拷贝出的文字），供绘制时按原样式
+/// 分段绘制；测量用每段实际的字体（行内代码等宽、加粗/强调用字形模拟），超过 `max` 行截断。
+fn wrap_snippet(
+    frame: &mut Frame<'_>,
+    inline: &momark_markdown::Inline,
+    w: f32,
+    max: usize,
+) -> Vec<Range<usize>> {
+    let text = &inline.text;
     let mut lines: Vec<Range<usize>> = Vec::new();
+    let style_at = |pos: usize| -> momark_markdown::Style {
+        inline
+            .runs
+            .iter()
+            .find(|run| pos < run.end)
+            .map_or_default(|run| run.style)
+    };
     for para in text.split('\n') {
         let base = para.as_ptr() as usize - text.as_ptr() as usize;
-        let parts = crate::layout::wrap_text(para, w, |s| frame.measure(FontKind::Ui, 12.5, s));
-        if parts.is_empty() {
-            lines.push(base..base);
-            continue;
+        let mut line_start = base;
+        let mut line_end = base;
+        let mut line_w = 0.0f32;
+        for (off, ch) in para.char_indices() {
+            let pos = base + off;
+            let next = pos + ch.len_utf8();
+            let (font, faux) = run_font(style_at(pos));
+            let cw = frame.measure_faux(
+                font,
+                faux.unwrap_or_default(),
+                12.5,
+                &para[off..off + ch.len_utf8()],
+            );
+            if line_end > line_start && line_w + cw > w {
+                lines.push(line_start..line_end);
+                if lines.len() >= max {
+                    return lines;
+                }
+                line_start = pos;
+                line_w = 0.0;
+            }
+            line_end = next;
+            line_w += cw;
         }
-        for part in parts {
-            let start = base + (part.as_ptr() as usize - para.as_ptr() as usize);
-            lines.push(start..start + part.len());
+        lines.push(line_start..line_end);
+        if lines.len() >= max {
+            return lines;
         }
-    }
-    if lines.len() > max {
-        lines.truncate(max);
     }
     lines
 }
@@ -704,11 +853,24 @@ fn draw_snippet_row(
 ) {
     let c = app.ui_tokens.colors;
     let text = &snippet.inline.text;
+    if text.is_empty() {
+        return;
+    }
     let mark = (!gone).then_some(snippet.mark.as_ref()).flatten();
+    let fallback;
+    let runs: &[momark_markdown::Run] = if snippet.inline.runs.is_empty() {
+        fallback = momark_markdown::Run {
+            end: text.len(),
+            style: momark_markdown::Style::default(),
+        };
+        std::slice::from_ref(&fallback)
+    } else {
+        &snippet.inline.runs
+    };
     let mut cx = row.x;
     let mut prev_end = 0usize;
-    for run in &snippet.inline.runs {
-        let run_range = prev_end..run.end;
+    for run in runs {
+        let run_range = prev_end..run.end.min(text.len());
         prev_end = run.end;
         let seg_start = run_range.start.max(line.start);
         let seg_end = run_range.end.min(line.end);
@@ -728,19 +890,20 @@ fn draw_snippet_row(
             } else {
                 c.ink
             };
-            let pw = frame.measure(font, 12.5, piece);
-            if marked {
+            let pw = frame.measure_faux(font, faux.unwrap_or_default(), 12.5, piece);
+            let code = run.style.has(momark_markdown::Style::CODE) && !gone;
+            if code {
                 frame.rect_clipped(
-                    Rect::new(cx, row.y + 1.0, pw, row.h - 2.0),
-                    mix(c.accent, 0.16),
+                    Rect::new(cx - 1.0, row.y + 2.0, pw + 2.0, row.h - 4.0),
+                    c.surface_1,
                     3.0,
                     clip,
                 );
             }
-            if run.style.has(momark_markdown::Style::CODE) && !gone {
+            if marked {
                 frame.rect_clipped(
-                    Rect::new(cx - 1.0, row.y + 2.0, pw + 2.0, row.h - 4.0),
-                    c.surface_1,
+                    Rect::new(cx, row.y + 1.0, pw, row.h - 2.0),
+                    mix(c.accent, 0.16),
                     3.0,
                     clip,
                 );
@@ -756,5 +919,106 @@ fn draw_snippet_row(
             }
             cx += pw;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use momark_markdown::{Inline, Run, Style};
+    use momark_render::{Color, Renderer};
+
+    fn with_frame(f: impl FnOnce(&mut Frame<'_>)) {
+        let mut renderer = Renderer::offscreen(10.0, 10.0, 1.0, Color::hex(0), None, None)
+            .expect("测试机上有系统字体");
+        renderer.draw(|frame| f(frame));
+    }
+
+    #[test]
+    fn plain_history_snippet_has_a_covering_run() {
+        let snippet = HistorySnippet::plain("原文引文".to_owned());
+        assert_eq!(snippet.inline.runs.len(), 1);
+        assert_eq!(snippet.inline.runs[0].end, snippet.inline.text.len());
+    }
+
+    #[test]
+    fn snippet_wrap_measures_code_runs_with_the_mono_font() {
+        with_frame(|frame| {
+            let text = "说明let_very_long_identifier = 123456结束";
+            let code_start = "说明".len();
+            let code_end = code_start + "let_very_long_identifier = 123456".len();
+            let inline = Inline {
+                text: text.to_owned(),
+                runs: vec![
+                    Run {
+                        end: code_start,
+                        style: Style::default(),
+                    },
+                    Run {
+                        end: code_end,
+                        style: Style {
+                            flags: Style::CODE,
+                            link: 0,
+                        },
+                    },
+                    Run {
+                        end: text.len(),
+                        style: Style::default(),
+                    },
+                ],
+                ..Inline::default()
+            };
+            let w = 80.0;
+            let lines = wrap_snippet(frame, &inline, w, 6);
+            assert!(lines.len() >= 3, "{lines:?}");
+            for range in lines {
+                let mut width = 0.0;
+                let mut prev = 0usize;
+                for run in &inline.runs {
+                    let a = range.start.max(prev);
+                    let b = range.end.min(run.end);
+                    prev = run.end;
+                    if a < b {
+                        let (font, faux) = run_font(run.style);
+                        width += frame.measure_faux(
+                            font,
+                            faux.unwrap_or_default(),
+                            12.5,
+                            &inline.text[a..b],
+                        );
+                    }
+                }
+                let chars = inline.text[range.clone()].chars().count();
+                assert!(
+                    width <= w + 0.01 || chars == 1,
+                    "行宽 {width} 超出 {w}: {range:?}"
+                );
+            }
+        });
+    }
+
+    #[test]
+    fn diff_layout_caps_at_four_lines_and_fits_width() {
+        use momark_annotations::{DiffOp, DiffSegment};
+        with_frame(|frame| {
+            let segs = vec![DiffSegment {
+                op: DiffOp::Delete,
+                text: "这是一段很长的删除文字，用来检查差异行折行不会压到下方按钮。".repeat(8),
+            }];
+            let w = 120.0;
+            let lines = layout_diff(frame, &segs, w);
+            assert_eq!(lines.len(), DIFF_MAX_LINES);
+            for (i, line) in lines.iter().enumerate() {
+                let mut width = if i == 0 {
+                    frame.measure(FontKind::Ui, 10.5, "改动") + 6.0
+                } else {
+                    0.0
+                };
+                for (_, text) in &line.pieces {
+                    width += frame.measure(FontKind::Ui, 12.0, text);
+                }
+                assert!(width <= w + 0.01, "第 {i} 行宽 {width} 超出 {w}");
+            }
+        });
     }
 }

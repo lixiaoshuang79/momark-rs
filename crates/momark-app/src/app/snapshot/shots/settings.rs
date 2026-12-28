@@ -531,7 +531,6 @@ fn snapshot_momark_annotation_card() {
     std::fs::write(&note, "# 第一章 概述\n\n用户可以在任意页面切换角色，系统根据当前角色实时刷新权限。\n\n第二段内容。\n").unwrap();
     for (tag, dark) in [("light", false), ("dark", true)] {
         let mut app = app_with(&note, dark);
-        app.ui_tokens.is_momark = true;
         app.annotations
             .use_store_dir(&dir.join(format!("store-{tag}")));
         app.set_sidebar(false);

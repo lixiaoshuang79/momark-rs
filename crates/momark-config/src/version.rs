@@ -8,9 +8,11 @@ use std::cmp::Ordering;
 /// 两段和四段的旧版数字版本仍按数字比较，缺少的核心字段补零。
 pub fn compare_versions(a: &str, b: &str) -> Ordering {
     fn parse(value: &str) -> (Vec<u64>, Option<&str>) {
-        let value = value.split('+').next().unwrap_or(value);
+        let value = value.trim().split('+').next().unwrap_or(value);
+        // 预发布后缀可以写成 `-alpha.1`，也可以写成 `2.0.1 Alpha` 这样的空格形式。
         let (core, pre) = value
             .split_once('-')
+            .or_else(|| value.split_once(' ').map(|(c, p)| (c, p.trim())))
             .map_or((value, None), |(c, p)| (c, Some(p)));
         let mut core: Vec<u64> = core
             .split('.')

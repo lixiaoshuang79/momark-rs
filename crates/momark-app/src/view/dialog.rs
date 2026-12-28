@@ -52,11 +52,7 @@ fn draw_question(app: &mut App, frame: &mut Frame<'_>, layout: &DialogLayout) {
     let (hover, focus, plan) = (dialog.hover, dialog.focus, app.form_plan(dialog));
     let error = dialog.error.clone();
     let card = layout.card;
-    let bg = if app.ui_tokens.is_momark {
-        app.ui_tokens.colors.surface_2
-    } else {
-        p.editor_bg
-    };
+    let bg = app.ui_tokens.colors.surface_2;
     frame.rounded(card, bg, dialog_radius(app));
 
     render_dialog_header(app, frame, layout.header, &view.title, hover);
@@ -247,11 +243,7 @@ fn focus_outline(
     frame.stroke(&edges, 1.5, color, clip);
 }
 
-/// 对话框卡片的圆角：墨记主题同 1.x 的 `.el-dialog`（8），其余主题沿用卡片圆角。
+/// 对话框卡片的圆角：墨记 1.x 的 `.el-dialog`（8）。
 pub(super) fn dialog_radius(app: &App) -> f32 {
-    if app.ui_tokens.is_momark {
-        app.ui_tokens.radii.dialog
-    } else {
-        RADIUS_CARD
-    }
+    app.ui_tokens.radii.dialog
 }

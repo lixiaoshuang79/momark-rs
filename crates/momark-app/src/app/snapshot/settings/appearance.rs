@@ -957,3 +957,77 @@ fn switching_font_size_to_xs_with_yaml_frontmatter_does_not_panic() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn view_menu_lists_all_builtin_themes_and_switches_them() {
+    use crate::app::input::context_menu::{ContextMenu, MenuEntry, MenuTarget};
+
+    let mut app = blank_app(false);
+    fn find_submenu<'a>(entries: &'a [MenuEntry], title: &str) -> Option<&'a [MenuEntry]> {
+        for entry in entries {
+            if let MenuEntry::Submenu(name, items) = entry {
+                if name == title {
+                    return Some(items);
+                }
+                if let Some(found) = find_submenu(items, title) {
+                    return Some(found);
+                }
+            }
+        }
+        None
+    }
+
+    let entries = app.app_menu_entries();
+    let theme_menu = find_submenu(&entries, "主题").expect("视图菜单里有「主题」子菜单");
+    let mut names = Vec::new();
+    for entry in theme_menu {
+        if let MenuEntry::Item(command @ MenuCommand::ThemePreset { .. }, true) = entry {
+            names.push(app.menu_label(*command).title);
+        }
+    }
+    assert_eq!(
+        names,
+        [
+            "墨记 · 浅色",
+            "墨记 · 晴昼",
+            "墨记 · 宣纸",
+            "墨记 · 晨雾",
+            "墨记 · 深色",
+            "墨记 · 夜航",
+            "墨记 · 远山",
+            "墨记 · 墨砚",
+        ]
+    );
+
+    // 从主菜单选「墨记 · 晴昼」：立即切到该主题并记为浅色偏好。
+    app.overlays.context_menu = Some(ContextMenu {
+        target: MenuTarget::AppMenu,
+        entries,
+        popup: None,
+    });
+    app.run_menu_command(MenuCommand::ThemePreset {
+        dark: false,
+        index: 1,
+    });
+    assert_eq!(app.theme_choice, ThemeChoice::Light);
+    assert_eq!(app.config.light_theme.as_deref(), Some("momark.day"));
+    assert_eq!(app.active_theme.meta.id, "momark.day");
+    assert!(app.desktop_theme_state(false, 1).checked);
+    assert!(!app.desktop_theme_state(false, 0).checked);
+
+    // 选深色主题同样立即生效。
+    app.overlays.context_menu = Some(ContextMenu {
+        target: MenuTarget::AppMenu,
+        entries: app.app_menu_entries(),
+        popup: None,
+    });
+    app.run_menu_command(MenuCommand::ThemePreset {
+        dark: true,
+        index: 2,
+    });
+    assert_eq!(app.theme_choice, ThemeChoice::Dark);
+    assert_eq!(app.config.dark_theme.as_deref(), Some("momark.slate"));
+    assert_eq!(app.active_theme.meta.id, "momark.slate");
+    assert!(app.desktop_theme_state(true, 2).checked);
+    assert!(!app.desktop_theme_state(true, 0).checked);
+}

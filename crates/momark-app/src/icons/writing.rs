@@ -19,16 +19,11 @@ pub enum WritingGlyph {
     Ordered,
     Task,
     Quote,
-    Callout,
-    Details,
     CodeBlock,
     Math,
     Diagram,
     Table,
     Divider,
-    Image,
-    AttachFile,
-    Date,
 }
 
 /// 绘制写作命令的图标 `glyph`，中心在 `(cx, cy)`。
@@ -78,13 +73,6 @@ pub fn writing(
             l(6.0, 0.0, 2.5, 4.0),
             l(1.0, -5.5, -1.0, 5.5),
         ],
-        WritingGlyph::Callout => {
-            // 圆角方框里一个「i」。
-            let mut shapes = rounded_outline(cx - 6.0, cy - 6.0, 12.0, 12.0, 3.0).to_vec();
-            shapes.push(l(0.0, -0.5, 0.0, 3.0));
-            frame.rect_clipped(Rect::new(cx - 0.75, cy - 3.5, 1.5, 1.5), color, 0.75, clip);
-            shapes
-        }
         WritingGlyph::Highlight => vec![
             // 字母 A 下面一道横线。
             l(-4.0, 2.5, 0.0, -6.0),
@@ -140,14 +128,6 @@ pub fn writing(
             l(-2.0, 0.0, 6.0, 0.0),
             l(-2.0, 3.5, 3.5, 3.5),
         ],
-        WritingGlyph::Details => vec![
-            // 首行一个向右的箭头和一道横线，下面缩进的一道横线。
-            l(-5.5, -6.0, -3.0, -3.5),
-            l(-3.0, -3.5, -5.5, -1.0),
-            l(-0.5, -3.5, 6.0, -3.5),
-            l(-0.5, 2.0, 6.0, 2.0),
-            l(-0.5, 5.5, 4.0, 5.5),
-        ],
         WritingGlyph::Math => vec![
             // Σ。
             l(5.0, -5.5, -4.5, -5.5),
@@ -171,38 +151,6 @@ pub fn writing(
             l(-3.5, -4.5, 3.5, -4.5),
             l(-3.5, 4.5, 3.5, 4.5),
         ],
-        WritingGlyph::Image => {
-            let mut shapes = rounded_outline(cx - 6.0, cy - 6.0, 12.0, 12.0, 2.0).to_vec();
-            shapes.extend([
-                l(-6.0, 3.5, -2.0, -0.5),
-                l(-2.0, -0.5, 1.5, 3.0),
-                l(0.5, 2.0, 2.5, 0.5),
-                l(2.5, 0.5, 6.0, 4.0),
-                Stroke::Circle(cx + 2.5, cy - 2.75, 1.0),
-            ]);
-            shapes
-        }
-        WritingGlyph::AttachFile => {
-            // 回形针：倾斜的环套折线，表达附件。
-            vec![
-                l(-1.5, 2.5, 3.5, -2.5),
-                l(3.5, -2.5, 5.0, -1.0),
-                l(5.0, -1.0, -1.0, 5.0),
-                l(-1.0, 5.0, -4.5, 1.5),
-                l(-4.5, 1.5, 2.0, -5.0),
-                l(2.0, -5.0, 4.5, -2.5),
-            ]
-        }
-        WritingGlyph::Date => {
-            // 日历：圆角方框，上沿下一道横线，顶上两个挂环。
-            let mut shapes = rounded_outline(cx - 6.0, cy - 4.5, 12.0, 10.5, 2.0).to_vec();
-            shapes.extend([
-                l(-6.0, -1.0, 6.0, -1.0),
-                l(-3.0, -6.0, -3.0, -3.0),
-                l(3.0, -6.0, 3.0, -3.0),
-            ]);
-            shapes
-        }
     };
     frame.stroke(&shapes, STROKE, color, clip);
 }

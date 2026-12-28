@@ -856,7 +856,7 @@ impl App {
         // 右侧网页面板「⋯」菜单（1.x `.rp-pop`）：墨记主题下始终在窗口里画出来，不借系统菜单——
         // 1.x 本就是应用内一张自绘浮层（缩放步进胶囊、迷你开关、分隔线等系统菜单画不出的控件），
         // 不是「没有系统菜单时」的退路，换了主题（非墨记）才回退到系统菜单。
-        let web_more_menu = matches!(target, MenuTarget::WebPage) && self.ui_tokens.is_momark;
+        let web_more_menu = matches!(target, MenuTarget::WebPage);
         let context = match &target {
             MenuTarget::AppMenu => self.key_context(),
             MenuTarget::Tree(_) => Context::Tree,
@@ -982,16 +982,14 @@ impl App {
                 }
                 menu.popup = Some(popup);
             }
-            if self.ui_tokens.is_momark {
-                let opened = self.clock(crate::app::animation::POPUP_ENTER);
-                if let Some(popup) = self
-                    .overlays
-                    .context_menu
-                    .as_mut()
-                    .and_then(|m| m.popup.as_mut())
-                {
-                    popup.opened = opened;
-                }
+            let opened = self.clock(crate::app::animation::POPUP_ENTER);
+            if let Some(popup) = self
+                .overlays
+                .context_menu
+                .as_mut()
+                .and_then(|m| m.popup.as_mut())
+            {
+                popup.opened = opened;
             }
             self.request_redraw();
             return;

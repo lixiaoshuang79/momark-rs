@@ -176,7 +176,6 @@ fn rows_beyond_the_card_are_not_drawn_below_it() {
         std::fs::write(dir.join(format!("f{i:02}.txt")), "").unwrap();
     }
     let mut app = app_with(&dir, false);
-    app.ui_tokens.is_momark = false;
     app.open_picker();
     app.picker_refresh();
     let shown = PickerParts::new(app.layout.picker).list.h / PICKER_ROW;
@@ -210,7 +209,6 @@ fn the_card_slides_to_its_new_height() {
         std::fs::write(dir.join(format!("f{i:02}.txt")), "").unwrap();
     }
     let mut app = app_with(&dir, false);
-    app.ui_tokens.is_momark = false;
     app.open_picker();
     app.relayout();
     let tall = app.layout.picker.h;
@@ -239,7 +237,9 @@ fn the_card_slides_to_its_new_height() {
     // 滚动范围按动画终点的高度计算，不随动画过程变化：只有一行的列表不需要滚动。
     assert_eq!(
         crate::app::workspace::picker::picker_span(&app),
-        PickerParts::new(app.picker_rect()).list.h
+        crate::app::workspace::picker::picker_parts(&app, app.picker_rect())
+            .list
+            .h
     );
     assert_eq!(app.picker_rect().h, short);
 
@@ -403,7 +403,7 @@ fn workspace_excludes_update_the_tree_picker_and_search() {
 }
 
 #[test]
-fn picker_searches_cross_file_headings_and_switches_filter_chips() {
+fn picker_searches_cross_file_headings() {
     let dir = sample_folder("picker-headings-filters");
     std::fs::create_dir_all(dir.join("notes/sub")).unwrap();
     let alpha = dir.join("notes/alpha.md");
@@ -412,43 +412,10 @@ fn picker_searches_cross_file_headings_and_switches_filter_chips() {
     std::fs::write(&beta, "Setext Main\n===\n\n## Deep Target Heading\n").unwrap();
 
     let mut app = app_with(&dir, false);
-    // 筛选芯片是原 Momark 快速打开的部件；墨记主题的快速打开没有。
-    app.ui_tokens.is_momark = false;
     app.open_path(&alpha);
     app.open_picker();
     app.picker_refresh();
     paint(&mut app);
-
-    // Clicking the `Open` filter chip narrows results to open tabs (`alpha.md`).
-    let open_chip = app
-        .hits
-        .picker_parts
-        .iter()
-        .find(|(_, part)| *part == PickerPart::Filter(PickerFilter::Open))
-        .expect("Open filter chip")
-        .0;
-    click(&mut app, (open_chip.x + 6.0, open_chip.y + 6.0));
-    assert_eq!(app.overlays.picker.filter, PickerFilter::Open);
-    assert_eq!(app.overlays.picker.hits.len(), 1);
-
-    // Switching to `Folders` filter chip lists workspace folders (`notes`, `notes/sub`) and reveals selection.
-    paint(&mut app);
-    let folders_chip = app
-        .hits
-        .picker_parts
-        .iter()
-        .find(|(_, part)| *part == PickerPart::Filter(PickerFilter::Folders))
-        .expect("Folders filter chip")
-        .0;
-    click(&mut app, (folders_chip.x + 6.0, folders_chip.y + 6.0));
-    assert_eq!(app.overlays.picker.filter, PickerFilter::Folders);
-    assert!(
-        app.overlays
-            .picker
-            .folder_hits
-            .iter()
-            .any(|(_, rel)| rel == "notes/sub")
-    );
 
     // Cross-file `#heading` search finds headings across unopened files including Setext headings.
     app.overlays.picker.input.set_text("#Deep Target");

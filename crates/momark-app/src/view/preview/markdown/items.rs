@@ -44,6 +44,8 @@ pub(super) struct BlockDrawCtx<'a> {
     pub(super) motion: Option<&'a BlockMotion>,
     pub(super) drag_paint: Option<&'a super::block_handles::DragPaintPlan>,
     pub(super) search: Option<(&'a momark_editor::Search, Option<(usize, usize)>)>,
+    /// 可编辑实时预览的当前匹配：查找对象是原文，范围是原文中的字节偏移。
+    pub(super) live_search: Option<(&'a momark_editor::Search, (usize, usize))>,
     pub(super) selection: Option<(usize, usize)>,
     pub(super) live_selection: Option<(usize, usize)>,
     pub(super) selection_color: Color,
@@ -54,8 +56,6 @@ pub(super) struct BlockDrawCtx<'a> {
     pub(super) can_pick_code_lang: bool,
     /// 未编辑的代码块常驻显示语言名（见 `TypesetStyle::code_lang_badge`）。
     pub(super) code_lang_badge: bool,
-    /// 墨记主题：图片用 1.x 的顶部工具条。
-    pub(super) momark: bool,
     pub(super) label_size: f32,
     pub(super) key_width: f32,
     pub(super) left: f32,
@@ -65,6 +65,211 @@ pub(super) struct BlockDrawCtx<'a> {
     pub(super) editing_yaml: bool,
     pub(super) property_hover: bool,
     pub(super) active_property: Option<usize>,
+}
+
+/// 当前查找匹配所在的坐标空间。
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum SearchSpace {
+    /// 可编辑实时预览：匹配范围是原文中的字节偏移。
+    SourceBytes,
+    /// 只读预览：匹配范围是排版全文里的字符偏移。
+    FullTextChars,
+}
+
+impl<'a> BlockDrawCtx<'a> {
+    /// 返回当前匹配及其坐标空间；查找条未打开或没有当前匹配时为 `None`。
+    pub(super) fn search_focus(
+        &self,
+    ) -> Option<(SearchSpace, &'a momark_editor::Search, (usize, usize))> {
+        if let Some((search, range)) = self.live_search {
+            return Some((SearchSpace::SourceBytes, search, range));
+        }
+        let (search, current) = self.search?;
+        current.map(|range| (SearchSpace::FullTextChars, search, range))
+    }
+}
+
+/// 当前匹配是否落在第 `block` 块的原文（或排版全文）范围内。
+fn search_focus_in_block(
+    laid: &Laid,
+    block: usize,
+    space: SearchSpace,
+    range: (usize, usize),
+) -> bool {
+    match space {
+        SearchSpace::SourceBytes => laid
+            .block_range(block)
+            .is_some_and(|r| r.start < range.1 && r.end > range.0),
+        SearchSpace::FullTextChars => {
+            let start = laid.block_start(block);
+            let len = laid.block_at(block).map_or(0, |b| b.text().chars().count());
+            start < range.1 && start + len > range.0
+        }
+    }
+}
+
+/// 查找条当前的查询词与是否区分大小写。
+fn search_query(search: &momark_editor::Search) -> (String, bool) {
+    let status = search.status();
+    (status.query.to_owned(), status.options.case_sensitive)
+}
+
+/// 在 `hay` 中查找字面量 `needle`，返回字节范围。
+fn literal_matches(hay: &str, needle: &str, case_sensitive: bool) -> Vec<(usize, usize)> {
+    if needle.is_empty() {
+        return Vec::new();
+    }
+    if case_sensitive {
+        return hay
+            .match_indices(needle)
+            .map(|(start, matched)| (start, start + matched.len()))
+            .collect();
+    }
+    let lowered: Vec<char> = hay
+        .chars()
+        .map(|c| c.to_lowercase().next().unwrap_or(c))
+        .collect();
+    let query: Vec<char> = needle
+        .chars()
+        .map(|c| c.to_lowercase().next().unwrap_or(c))
+        .collect();
+    if query.is_empty() || query.len() > lowered.len() {
+        return Vec::new();
+    }
+    let byte_at = |index: usize| {
+        hay.char_indices()
+            .nth(index)
+            .map_or(hay.len(), |(byte, _)| byte)
+    };
+    let mut found = Vec::new();
+    let mut at = 0;
+    while at + query.len() <= lowered.len() {
+        if lowered[at..at + query.len()] == query[..] {
+            found.push((byte_at(at), byte_at(at + query.len())));
+            at += query.len();
+        } else {
+            at += 1;
+        }
+    }
+    found
+}
+
+/// 当前匹配在文字项 `span` 内对应的局部字符范围（相对这一段文字）。
+fn span_current_range(
+    laid: &Laid,
+    block: usize,
+    span: &Span,
+    text: &str,
+    space: SearchSpace,
+    range: (usize, usize),
+) -> Option<(usize, usize)> {
+    let chars = span.advances.len();
+    match space {
+        SearchSpace::FullTextChars => {
+            let from = laid.block_start(block) + span.start;
+            let to = from + chars;
+            if from < range.1 && to > range.0 {
+                let a = range.0.saturating_sub(from).min(chars);
+                let b = range.1.saturating_sub(from).min(chars);
+                (a < b).then_some((a, b))
+            } else {
+                None
+            }
+        }
+        SearchSpace::SourceBytes => {
+            let source = span.source? as usize;
+            let block_start = laid.block_range(block)?.start;
+            let start = block_start + source;
+            let end = block_start + span.source_of(text, chars)?;
+            if start >= range.1 || end <= range.0 {
+                return None;
+            }
+            let a = span
+                .chars_before(text, range.0.saturating_sub(block_start))
+                .min(chars);
+            let b = span
+                .chars_before(text, range.1.saturating_sub(block_start))
+                .min(chars);
+            (a < b).then_some((a, b))
+        }
+    }
+}
+
+/// 当前匹配落在 mermaid 图所在块内时，返回要在图中高亮的查询词与大小写选项。
+fn diagram_search<'a>(
+    ctx: &BlockDrawCtx<'a>,
+    laid: &Laid,
+    block: usize,
+    items: &[Item],
+) -> Option<(String, bool)> {
+    if !items
+        .iter()
+        .any(|item| matches!(item, Item::Code { diagram: true, .. }))
+    {
+        return None;
+    }
+    let (space, search, range) = ctx.search_focus()?;
+    if !search_focus_in_block(laid, block, space, range) {
+        return None;
+    }
+    let (query, case_sensitive) = search_query(search);
+    (!query.is_empty()).then_some((query, case_sensitive))
+}
+
+/// 在当前匹配所在行的整行铺一层底色（画在块的各项之前，不会盖住同一行的其他文字）；
+/// 匹配落在 mermaid 图内时，改为在图中对应标签的关键词后面铺关键词底色。
+#[allow(clippy::too_many_arguments)]
+fn draw_search_backdrop(
+    frame: &mut Frame<'_>,
+    ctx: &BlockDrawCtx<'_>,
+    block: usize,
+    block_top: f32,
+    items: &[Item],
+    shown: &[u32],
+    area: Rect,
+) {
+    let Some((space, search, range)) = ctx.search_focus() else {
+        return;
+    };
+    let p = ctx.palette;
+    let left = ctx.left;
+    // mermaid 图的标签底色要画在节点形状之后，代码块和表格的行底色要画在块/单元格底色之后，
+    // 都在 `Item::Text` 分支绘制；这里只处理普通文字行的整行底色。
+    if items
+        .iter()
+        .any(|item| matches!(item, Item::Code { .. } | Item::Table { .. }))
+    {
+        return;
+    }
+    let _ = search;
+    let mut last: Option<(i32, i32)> = None;
+    for &index in shown {
+        let Item::Text {
+            baseline,
+            size,
+            span: Some(span),
+            text,
+            ..
+        } = &items[index as usize]
+        else {
+            continue;
+        };
+        if span_current_range(ctx.laid, block, span, text, space, range).is_none() {
+            continue;
+        }
+        let (y, h) = line_box(block_top + baseline, *size);
+        let key = (y.round() as i32, h.round() as i32);
+        if last == Some(key) {
+            continue;
+        }
+        last = Some(key);
+        frame.rect_clipped(
+            Rect::new(left, y - 1.0, ctx.key_width, h + 2.0),
+            p.search_line_color(),
+            3.0,
+            area,
+        );
+    }
 }
 
 pub(super) struct DrawnBlocks {
@@ -191,6 +396,35 @@ pub(super) fn draw_blocks(
         });
         frame.with_fade(p.editor_bg, opacity, |frame| {
             let items = block.items();
+            let diagram_query = diagram_search(ctx, laid, i, items);
+            // 表格当前匹配所在行的底色：等单元格底色画完、画该行文字之前铺一行；
+            // 代码块同理，块底色先画、行底色后画。
+            let table_band = items
+                .iter()
+                .find_map(|item| match item {
+                    Item::Table { rect, .. } | Item::Code { rect, .. } => Some(*rect),
+                    _ => None,
+                })
+                .and_then(|rect| {
+                    let (space, _, range) = ctx.search_focus()?;
+                    shown.iter().find_map(|&index| {
+                        let Item::Text {
+                            baseline,
+                            size,
+                            span: Some(span),
+                            text,
+                            ..
+                        } = &items[index as usize]
+                        else {
+                            return None;
+                        };
+                        span_current_range(laid, i, span, text, space, range)?;
+                        let (y, h) = line_box(top + baseline, *size);
+                        Some((rect, y, h))
+                    })
+                });
+            let mut table_band_drawn = false;
+            draw_search_backdrop(frame, ctx, i, top, items, &shown, area);
             let fx = &ctx.annotations;
             if let Some(alpha) = fx.block_outline
                 && let Some(range) = laid.block_range(i)
@@ -283,6 +517,35 @@ pub(super) fn draw_blocks(
                             continue;
                         }
                         let fade_alpha = fading.contains(&k).then_some(fade);
+                        // 表格当前匹配所在行：在第一个进入这一行的文字项之前铺整行底色（只铺一次）。
+                        if !table_band_drawn && let Some((table_rect, band_y, band_h)) = table_band
+                        {
+                            let (line_y, _) = line_box(top + baseline, *size);
+                            if (line_y - band_y).abs() <= 2.0 {
+                                let r = at(&table_rect);
+                                frame.rect_clipped(
+                                    Rect::new(r.x, band_y - 1.0, r.w, band_h + 2.0),
+                                    p.search_line_color(),
+                                    3.0,
+                                    area,
+                                );
+                                table_band_drawn = true;
+                            }
+                        }
+                        // mermaid 图里的标签：先铺关键词底色（在节点形状之上、文字之下）。
+                        if let Some((query, case_sensitive)) = &diagram_query {
+                            let (y, h) = line_box(top + baseline, *size);
+                            for (start, end) in literal_matches(text, query, *case_sensitive) {
+                                let prefix = frame.measure(*font, *size, &text[..start]);
+                                let width = frame.measure(*font, *size, &text[start..end]);
+                                frame.rect_clipped(
+                                    Rect::new(left + x + prefix, y, width.max(2.0), h),
+                                    p.search_keyword_color(),
+                                    3.0,
+                                    area,
+                                );
+                            }
+                        }
                         draw_text_item(
                             frame,
                             ctx,
@@ -303,6 +566,30 @@ pub(super) fn draw_blocks(
                             row_selection.is_some(),
                             fade_alpha,
                         );
+                        // mermaid 图里的标签文字：把命中的关键词用更深的颜色加粗重画一遍。
+                        if let Some((query, case_sensitive)) = &diagram_query {
+                            let ink = match fade_alpha {
+                                Some(fade) => p.search_ink().alpha(fade),
+                                None => p.search_ink(),
+                            };
+                            let bold = Faux {
+                                bold: true,
+                                ..*faux
+                            };
+                            for (start, end) in literal_matches(text, query, *case_sensitive) {
+                                let prefix = frame.measure(*font, *size, &text[..start]);
+                                frame.text_faux(
+                                    *font,
+                                    bold,
+                                    *size,
+                                    left + x + prefix,
+                                    top + baseline,
+                                    &text[start..end],
+                                    ink,
+                                    area,
+                                );
+                            }
+                        }
                     }
                     Item::Fill {
                         rect,
@@ -343,7 +630,6 @@ pub(super) fn draw_blocks(
                             block: i,
                             item: k,
                             editable: spot.is_some() && ctx.live,
-                            momark: ctx.momark,
                         };
                         hits.markdown_images.push(image);
                         let scale = frame.scale();
@@ -530,6 +816,7 @@ fn draw_text_item(
     let mut span_overlays: Vec<(Rect, momark_richtext::MarkStyle)> = Vec::new();
     let mut badges = Vec::new();
     let mut dimmed_ranges: Vec<(usize, usize, f32)> = Vec::new();
+    let mut keyword_ink: Vec<(usize, usize)> = Vec::new();
 
     if let Some(span) = span {
         let from = laid.block_start(block_idx) + span.start;
@@ -556,15 +843,20 @@ fn draw_text_item(
         };
         if let Some((search, current)) = ctx.search {
             for &(a, b) in search.matches_in(from, to) {
-                let color = if current == Some((a, b)) {
-                    p.search_current
+                if current == Some((a, b)) {
+                    // 当前匹配：关键词用更浓的底色，并把文字重画成更深的颜色。
+                    mark(frame, a, b, p.search_keyword_color());
+                    keyword_ink.push((a.saturating_sub(from), b.saturating_sub(from)));
                 } else {
-                    p.search_match
-                };
-                mark(frame, a, b, color);
+                    mark(frame, a, b, p.search_match);
+                }
             }
         }
-        if let Some((a, b)) = ctx.selection {
+        // 查找当前匹配已用更浓的关键词底色标出；预览选区不再叠一层底色把它盖住。
+        let search_current = ctx.search.and_then(|(_, current)| current);
+        if let Some((a, b)) = ctx.selection
+            && search_current != Some((a, b))
+        {
             mark(frame, a, b, p.selection);
         }
         let start = laid.block_range(block_idx).map_or(0, |r| r.start);
@@ -585,7 +877,19 @@ fn draw_text_item(
                     let (a, b) = (from + l0, from + l1);
                     match style {
                         momark_richtext::MarkStyle::Background(bg) => {
-                            mark(frame, a, b, bg);
+                            let live_current = ctx
+                                .live_search
+                                .map(|(_, range)| range)
+                                .filter(|_| dec.layer == momark_richtext::DecorationLayer::Search);
+                            if live_current == Some((dec.range.start.0, dec.range.end.0)) {
+                                // 实时编辑预览的当前匹配：同样铺浓底色并记录关键词范围，稍后加深文字。
+                                mark(frame, a, b, p.search_keyword_color());
+                                if l0 < l1 {
+                                    keyword_ink.push((l0, l1));
+                                }
+                            } else {
+                                mark(frame, a, b, bg);
+                            }
                         }
                         momark_richtext::MarkStyle::Annotation {
                             index,
@@ -639,9 +943,12 @@ fn draw_text_item(
                 }
             }
         }
+        // 查找当前匹配已经用关键词底色标出；选区与它重合时不再盖一层底色。
+        let live_current = ctx.live_search.map(|(_, range)| range);
         if let Some((a, b)) = ctx.live_selection
             && !has_row_selection
             && span.source.is_some()
+            && live_current != Some((a, b))
         {
             mark(frame, from + local(a), from + local(b), ctx.selection_color);
         }
@@ -711,6 +1018,45 @@ fn draw_text_item(
             draw_color,
             area,
         );
+    }
+    if let Some(span) = span
+        && !keyword_ink.is_empty()
+        && !span.rtl
+        && dimmed_ranges.is_empty()
+        && !text.chars().any(momark_render::needs_shaping)
+    {
+        let ink = match fade_alpha {
+            Some(fade) => p.search_ink().alpha(fade),
+            None => p.search_ink(),
+        };
+        let bold = Faux { bold: true, ..faux };
+        let chars = text.chars().count().min(span.advances.len());
+        for (a, b) in keyword_ink {
+            let (a, b) = (a.min(chars), b.min(chars));
+            if a >= b {
+                continue;
+            }
+            let byte_of = |index: usize| {
+                text.char_indices()
+                    .nth(index)
+                    .map_or(text.len(), |(byte, _)| byte)
+            };
+            let (b0, b1) = (byte_of(a), byte_of(b));
+            let x0 = span.visual_range(a, b).0;
+            let lead = if a == 0 { span.lead_shift } else { 0.0 };
+            frame.text_faux_advances(
+                font,
+                bold,
+                size,
+                left + x + x0,
+                top + baseline,
+                &text[b0..b1],
+                &span.advances[a..b],
+                lead,
+                ink,
+                area,
+            );
+        }
     }
     for (r, style) in span_overlays {
         draw_mark_overlay(frame, r, style, area);

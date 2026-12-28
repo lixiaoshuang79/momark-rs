@@ -14,16 +14,10 @@ pub(crate) enum Slash {
     Bullet,
     Ordered,
     Task,
-    Image,
-    AttachFile,
     Quote,
-    Callout,
-    Details,
     Code,
     Table,
     Divider,
-    Date,
-    Diagram,
     Math,
     /// 墨记 1.x 快速插入：普通段落、顶部信息块、HTML 块与各类图表。
     Paragraph,
@@ -62,27 +56,6 @@ const MOMARK: [Slash; 22] = [
 /// 墨记 1.x 的分组标题。
 pub(crate) const MOMARK_GROUPS: [&str; 5] = ["基础块", "标题", "高级块", "列表", "图表"];
 
-/// 列表中的命令，按分组与显示顺序排列。
-const ALL: [Slash; 17] = [
-    Slash::Heading(1),
-    Slash::Heading(2),
-    Slash::Heading(3),
-    Slash::Bullet,
-    Slash::Ordered,
-    Slash::Task,
-    Slash::Image,
-    Slash::AttachFile,
-    Slash::Quote,
-    Slash::Callout,
-    Slash::Details,
-    Slash::Code,
-    Slash::Table,
-    Slash::Divider,
-    Slash::Date,
-    Slash::Diagram,
-    Slash::Math,
-];
-
 impl Slash {
     /// 墨记 1.x 的显示名（`muya/src/locales/zh-CN.ts`）。
     pub(crate) fn momark_label(self) -> &'static str {
@@ -109,7 +82,6 @@ impl Slash {
             Slash::Chart(2) => "Plantuml",
             Slash::Chart(3) => "Flowchart",
             Slash::Chart(_) => "Sequence",
-            other => other.label(),
         }
     }
 
@@ -190,16 +162,10 @@ impl Slash {
             Slash::Bullet => t!("preview-slash-bullet"),
             Slash::Ordered => t!("preview-slash-ordered"),
             Slash::Task => t!("preview-slash-task"),
-            Slash::Image => t!("preview-slash-image"),
-            Slash::AttachFile => t!("preview-slash-file"),
             Slash::Quote => t!("preview-slash-quote"),
-            Slash::Callout => t!("preview-slash-callout"),
-            Slash::Details => t!("preview-slash-details"),
             Slash::Code => t!("preview-slash-code"),
             Slash::Table => t!("preview-slash-table"),
             Slash::Divider => t!("preview-slash-divider"),
-            Slash::Date => t!("preview-slash-date"),
-            Slash::Diagram => t!("preview-slash-diagram"),
             Slash::Math => t!("preview-slash-math"),
             Slash::Paragraph | Slash::FrontMatter | Slash::Html | Slash::Chart(_) => {
                 self.momark_label()
@@ -212,15 +178,10 @@ impl Slash {
         match self {
             Slash::Heading(_) => 0,
             Slash::Bullet | Slash::Ordered | Slash::Task => 1,
-            Slash::Image | Slash::AttachFile => 2,
             Slash::Quote
-            | Slash::Callout
-            | Slash::Details
             | Slash::Code
             | Slash::Table
             | Slash::Divider
-            | Slash::Date
-            | Slash::Diagram
             | Slash::Math
             | Slash::Paragraph
             | Slash::FrontMatter
@@ -237,16 +198,11 @@ impl Slash {
             Slash::Bullet => G::Bullet,
             Slash::Ordered => G::Ordered,
             Slash::Task => G::Task,
-            Slash::Image => G::Image,
-            Slash::AttachFile => G::AttachFile,
             Slash::Quote => G::Quote,
-            Slash::Callout => G::Callout,
-            Slash::Details => G::Details,
             Slash::Code => G::CodeBlock,
             Slash::Table => G::Table,
             Slash::Divider => G::Divider,
-            Slash::Date => G::Date,
-            Slash::Diagram | Slash::Chart(_) => G::Diagram,
+            Slash::Chart(_) => G::Diagram,
             Slash::Math => G::Math,
             Slash::Paragraph | Slash::FrontMatter | Slash::Html => G::CodeBlock,
         }
@@ -261,16 +217,10 @@ impl Slash {
             Slash::Bullet => "ul bullet list liebiao lb",
             Slash::Ordered => "ol ordered numbered list liebiao lb",
             Slash::Task => "todo task checklist renwu rw",
-            Slash::Image => "image media picture photo tupian meiti tp mt",
-            Slash::AttachFile => "file attach attachment link url fujian wenjian fj wj",
             Slash::Quote => "quote blockquote yinyong yy",
-            Slash::Callout => "callout note alert tishi shuoming ts",
-            Slash::Details => "details toggle collapsible fold zhedie zd",
             Slash::Code => "code block daima dm",
             Slash::Table => "table biaoge bg",
             Slash::Divider => "hr divider line rule fengexian fgx",
-            Slash::Date => "date today time riqi rq",
-            Slash::Diagram => "mermaid flowchart diagram chart tubiao tu tb",
             Slash::Math => "math latex formula block gongshi gs display",
             Slash::Paragraph => "paragraph text p duanluo dl",
             Slash::FrontMatter => "front matter yaml meta xinxi xx",
@@ -295,7 +245,6 @@ impl Slash {
             Slash::Code => Action::MarkdownCodeBlock,
             Slash::Math => Action::MarkdownMathBlock,
             Slash::Table => Action::MarkdownTable,
-            Slash::Image => Action::MarkdownImage,
             _ => return None,
         })
     }
@@ -316,9 +265,6 @@ impl Slash {
     /// 返回插入的块，其中 [`CARET`] 是插入后光标的位置；不是这类命令时为 `None`。
     fn block(self) -> Option<String> {
         Some(match self {
-            Slash::Callout => "> [!NOTE]\n> \u{1}".into(),
-            Slash::Details => "<details>\n<summary>\u{1}</summary>\n\n</details>".into(),
-            Slash::Diagram => "```mermaid\nflowchart TD\n    A --> B\u{1}\n```".into(),
             Slash::Divider => "---\n\n\u{1}".into(),
             Slash::Html => "<div>\n\u{1}\n</div>".into(),
             Slash::Chart(n) => {
@@ -330,24 +276,11 @@ impl Slash {
         })
     }
 
-    /// 返回在光标处插入的文字，其中 [`CARET`] 是插入后光标的位置；不是这类命令时为 `None`。
-    fn inline(self) -> Option<String> {
-        match self {
-            Slash::Date => Some(format!("{}\u{1}", today())),
-            _ => None,
-        }
-    }
-}
-
-/// 返回今天的本地日期，写成 `2026-11-19`。
-fn today() -> String {
-    let (y, m, d, ..) = crate::system::local_time();
-    format!("{y:04}-{m:02}-{d:02}")
 }
 
 /// 返回与 `query` 相符的命令：名字含有 `query`（不区分大小写），或名字、别名中有以 `query`
 /// 开头的词；英文、拼音的 `query` 只按词首匹配。开头相符的排在前面。
-pub(super) fn command_hits(query: &str, momark: bool) -> Vec<Slash> {
+pub(super) fn command_hits(query: &str) -> Vec<Slash> {
     let query: String = query
         .chars()
         .flat_map(|c| {
@@ -358,7 +291,7 @@ pub(super) fn command_hits(query: &str, momark: bool) -> Vec<Slash> {
             .to_lowercase()
         })
         .collect();
-    let name = |c: &Slash| if momark { c.momark_label() } else { c.label() };
+    let name = |c: &Slash| c.momark_label();
     let starts = |c: &Slash| {
         let label = name(c).to_lowercase();
         let words = label.split(' ').chain(c.words().split(' '));
@@ -366,37 +299,12 @@ pub(super) fn command_hits(query: &str, momark: bool) -> Vec<Slash> {
     };
     let matches =
         |c: &Slash| starts(c) || (!query.is_ascii() && name(c).to_lowercase().contains(&query));
-    let list: &[Slash] = if momark { &MOMARK } else { &ALL };
-    let mut hits: Vec<Slash> = list.iter().copied().filter(matches).collect();
+    let hits: Vec<Slash> = MOMARK.iter().copied().filter(matches).collect();
     // 墨记 1.x 按分组列出，组内保持原顺序。
-    if !query.is_empty() && !momark {
-        hits.sort_by_key(|c| !starts(c));
-    }
     hits
 }
 
 impl App {
-    /// 打开系统文件选择器插入图片或文件附件；无法弹出本地对话框的构建退回为链接模板。
-    fn pick_markdown_attachment(&mut self, image: bool) {
-        let Some(id) = self.editor.active().map(|d| d.id) else {
-            return;
-        };
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            if self.link.proxy.is_some() {
-                let kind = if image {
-                    crate::app::Pick::InsertImage(id)
-                } else {
-                    crate::app::Pick::AttachFile(id)
-                };
-                self.pick(kind);
-                return;
-            }
-        }
-        let _ = id;
-        self.markdown_link(image);
-    }
-
     /// 执行命令 `command`：先删去已输入的 `/命令名`（从字符位置 `start` 到光标）；执行成功时
     /// 返回真。
     pub(super) fn run_slash(&mut self, command: Slash, start: usize) -> bool {
@@ -473,15 +381,6 @@ impl App {
             }
             return true;
         }
-        if let Some(text) = command.inline() {
-            let expanded = momark_richtext::expand_snippet(&text);
-            let caret = self.editor.active().map_or(0, |d| d.selection.head);
-            self.run(momark_editor::Command::Insert(expanded.text));
-            if let Some(doc) = self.editor.active_mut() {
-                doc.selection = momark_core::Selection::point(caret + expanded.caret_chars);
-            }
-            return true;
-        }
         if let Some(block) = command.block() {
             let expanded = momark_richtext::expand_snippet(&block);
             let at = expanded.caret_byte;
@@ -492,13 +391,10 @@ impl App {
             return true;
         }
         match command {
-            Slash::Table if self.ui_tokens.is_momark => self.open_table_picker(line),
+            Slash::Table => self.open_table_picker(line),
             Slash::FrontMatter => self.insert_front_matter(line),
             Slash::Code => self.markdown_fenced("```"),
             Slash::Math => self.markdown_fenced("$$"),
-            Slash::Table => self.markdown_table(),
-            Slash::Image => self.pick_markdown_attachment(true),
-            Slash::AttachFile => self.pick_markdown_attachment(false),
             _ => {}
         }
         true

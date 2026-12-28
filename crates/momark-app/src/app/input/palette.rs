@@ -133,16 +133,9 @@ impl App {
         self.overlays.picker.languages = false;
         self.overlays.picker.open = true;
         self.overlays.picker.doc = self.editor.active().map(|d| d.id);
-        if self.ui_tokens.is_momark {
-            // 墨记：1.x 命令面板的输入框里没有 `>`，五组命令列表单独成一种模式。
-            self.overlays.picker.momark = Some(momark::MomarkPalette::default());
-            self.overlays.picker.input.set_text("");
-        } else {
-            self.overlays.picker.momark = None;
-            self.overlays.picker.input.set_text(">");
-            // 光标放在 `>` 之后，输入的字符作为命令查询，而不是替换 `>`。
-            self.overlays.picker.input.set_caret(1, false);
-        }
+        // 墨记 1.x 命令面板的输入框里没有 `>`，五组命令列表单独成一种模式。
+        self.overlays.picker.momark = Some(momark::MomarkPalette::default());
+        self.overlays.picker.input.set_text("");
         self.overlays.picker.selected = 0;
         self.overlays.picker.scroll = 0.0;
         self.focus = Focus::Picker;

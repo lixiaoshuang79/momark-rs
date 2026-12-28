@@ -1,4 +1,4 @@
-//! 内置主题目录：浅色与深色各保留三套精选 Momark 配色。
+//! 内置主题目录：浅色与深色各四套墨记配色。
 
 use super::*;
 
@@ -33,32 +33,17 @@ const fn entry(
 /// 可选的浅色主题，第一个是默认的：墨记浅色、晴昼、宣纸、晨雾。
 pub static LIGHT_THEMES: [ThemeEntry; 4] = [
     entry("momark-light", "momark.light", "墨记 · 浅色", &MOMARK_LIGHT),
-    entry("momark-day", "momark.day", "Momark Day", &MOMARK_DAY),
-    entry(
-        "momark-paper",
-        "momark.paper",
-        "Momark Paper",
-        &MOMARK_PAPER,
-    ),
-    entry("momark-mist", "momark.mist", "Momark Mist", &MOMARK_MIST),
+    entry("momark-day", "momark.day", "墨记 · 晴昼", &MOMARK_DAY),
+    entry("momark-paper", "momark.paper", "墨记 · 宣纸", &MOMARK_PAPER),
+    entry("momark-mist", "momark.mist", "墨记 · 晨雾", &MOMARK_MIST),
 ];
 
 /// 可选的深色主题，第一个是默认的：墨记深色、夜航、远山、墨砚。
 pub static DARK_THEMES: [ThemeEntry; 4] = [
     entry("momark-dark", "momark.dark", "墨记 · 深色", &MOMARK_DARK),
-    entry(
-        "momark-night",
-        "momark.night",
-        "Momark Night",
-        &MOMARK_NIGHT,
-    ),
-    entry(
-        "momark-slate",
-        "momark.slate",
-        "Momark Slate",
-        &MOMARK_SLATE,
-    ),
-    entry("momark-ink", "momark.ink", "Momark Ink", &MOMARK_INK),
+    entry("momark-night", "momark.night", "墨记 · 夜航", &MOMARK_NIGHT),
+    entry("momark-slate", "momark.slate", "墨记 · 远山", &MOMARK_SLATE),
+    entry("momark-ink", "momark.ink", "墨记 · 墨砚", &MOMARK_INK),
 ];
 
 /// 深色（`dark`）或浅色主题的列表。

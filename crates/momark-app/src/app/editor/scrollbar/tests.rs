@@ -16,7 +16,7 @@ impl App {
 
 #[test]
 fn tweens_ease_from_where_they_are() {
-    let at = |ms| Some(Clock::frozen(Duration::from_millis(ms), SCROLLBAR_SHOW));
+    let at = |ms| Some(Clock::frozen(Duration::from_millis(ms), Duration::from_millis(150)));
     let tween = |clock| Tween {
         from: 0.0,
         to: 1.0,

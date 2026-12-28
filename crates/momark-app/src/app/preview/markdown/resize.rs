@@ -95,8 +95,6 @@ pub(crate) struct ImageAt {
     pub(crate) item: usize,
     /// 原文是否可改写（实时可编辑预览且非只读图片块）。
     pub(crate) editable: bool,
-    /// 墨记主题：用 1.x 图片上方的工具条（编辑、行内、左中右对齐、删除）。
-    pub(crate) momark: bool,
 }
 
 /// 墨记 1.x 图片工具条的按钮与它们左侧的外边距（`.mu-image-toolbar`）。
@@ -127,7 +125,7 @@ impl ImageAt {
     /// 计算底部操作胶囊（编辑 / 替换 / 预览，只读模式下仅预览）和右上角删除按钮的布局。
     pub(crate) fn overlay_layout(&self, area: Rect) -> Option<ImageOverlay> {
         let r = self.rect;
-        if self.momark && self.editable && area.w > 0.0 && area.h > 0.0 {
+        if self.editable && area.w > 0.0 && area.h > 0.0 {
             // 1.x：`placement: 'top'`，在图片上方居中，放不下时放到下方。
             let x = (r.x + (r.w - MOMARK_BAR_W) / 2.0).round().clamp(
                 area.x + 4.0,
@@ -248,29 +246,20 @@ impl ImageAt {
         if overlay.delete.is_some_and(|del| del.contains(x, y)) {
             return true;
         }
-        if self.momark {
-            // 工具条与图片之间的空隙也算停在图片上。
-            let top = overlay.pill.y.min(self.rect.y);
-            let bottom = overlay.pill.bottom().max(self.rect.bottom());
-            let bridge = Rect::new(
-                overlay.pill.x.min(self.rect.x),
-                top,
-                overlay.pill.right().max(self.rect.right()) - overlay.pill.x.min(self.rect.x),
-                bottom - top,
-            );
-            return overlay.pill.contains(x, y)
-                || (bridge.contains(x, y)
-                    && (y <= self.rect.y || y >= self.rect.bottom())
-                    && x >= overlay.pill.x
-                    && x <= overlay.pill.right());
-        }
+        // 工具条与图片之间的空隙也算停在图片上。
+        let top = overlay.pill.y.min(self.rect.y);
+        let bottom = overlay.pill.bottom().max(self.rect.bottom());
         let bridge = Rect::new(
             overlay.pill.x.min(self.rect.x),
-            self.rect.bottom().min(overlay.pill.y),
+            top,
             overlay.pill.right().max(self.rect.right()) - overlay.pill.x.min(self.rect.x),
-            (overlay.pill.bottom() - self.rect.bottom().min(overlay.pill.y)).max(0.0),
+            bottom - top,
         );
-        overlay.pill.contains(x, y) || bridge.contains(x, y)
+        overlay.pill.contains(x, y)
+            || (bridge.contains(x, y)
+                && (y <= self.rect.y || y >= self.rect.bottom())
+                && x >= overlay.pill.x
+                && x <= overlay.pill.right())
     }
 }
 
@@ -322,10 +311,10 @@ impl App {
             .copied()
     }
 
-    /// 墨记可编辑图片的工具条/把手是否处于可交互状态：要求已被点击选中。其余图片
-    /// （通用主题、或预览态不可编辑的图片）沿用纯悬停，不受选中态影响。
+    /// 可编辑图片的工具条/把手是否处于可交互状态：要求已被点击选中；预览态不可编辑的
+    /// 图片沿用纯悬停，不受选中态影响。
     fn image_chrome_active(&self, image: &ImageAt) -> bool {
-        if image.momark && image.editable {
+        if image.editable {
             self.preview.markdown.image_selected == Some(image.rect)
         } else {
             true
@@ -373,9 +362,7 @@ impl App {
             ImageAction::AlignCenter => self.align_image(image, "center"),
             ImageAction::AlignRight => self.align_image(image, "right"),
         }
-        if image.momark {
-            self.preview.markdown.image_selected = None;
-        }
+        self.preview.markdown.image_selected = None;
     }
 
     /// 图片当前的 `data-align`（1.x 工具条高亮当前对齐；没写时为行内）。

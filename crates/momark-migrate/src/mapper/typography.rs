@@ -57,7 +57,7 @@ pub(super) fn map_editor_font_family(
 /// 产品命名空间前缀，按前缀判断会把它们也误判成墨记主题。`Config.light_theme`/`dark_theme`
 /// 落盘用连字符 `momark-light`/`momark-dark`（迁移产出的就是这个格式，与 `momark-theme`
 /// 内部 `Theme::meta.id` 用的带命名空间 `momark.light`/`momark.dark` 是同一主题的两种等价
-/// 标识，参见 `momark_theme::is_signature_id`），两种都要认。
+/// 标识），两种都要认。
 fn momark_theme(target: &Config, existing: &Config) -> bool {
     let is_signature = |t: &str| {
         matches!(

@@ -393,18 +393,79 @@ impl App {
         self.preview.markdown.find_doc.as_ref()
     }
 
-    /// 选中预览中第 `from` 到 `to` 个字符（查找跳转到的匹配）并滚动使其可见：已在屏幕内时
-    /// 不滚动，否则滚动到距顶部三分之一屏处。
+    /// 选中预览中第 `from` 到 `to` 个字符（查找跳转到的匹配）并滚动使其可见。
     pub(crate) fn select_in_markdown(&mut self, from: usize, to: usize) {
         self.preview.markdown.selection = Some((from, to));
         if let Some(y) = self.preview.markdown.offset_top(from) {
-            let md = &mut self.preview.markdown;
-            let scroll = md.scroll();
-            if y < scroll || y + 40.0 > scroll + md.area.h {
-                let y = y - md.area.h / 3.0;
-                self.glide_pane_to(ScrollTarget::Markdown, y);
+            self.scroll_markdown_search_target(y);
+        }
+        self.request_redraw();
+    }
+
+    /// 可编辑整页预览中的查找跳转：选中匹配并把预览滚到匹配可见的位置。
+    ///
+    /// 匹配在 mermaid 图里时按整张图居中，保证图内被高亮的文字进入视口。
+    pub(crate) fn reveal_markdown_live_match(&mut self, from: usize, to: usize) {
+        let Some(doc) = self.editor.active() else {
+            return;
+        };
+        let Some(rope) = doc.text().rope() else {
+            return;
+        };
+        let chars = rope.len_chars();
+        let (from, to) = (from.min(chars), to.min(chars));
+        let byte = rope.char_to_byte(from);
+        let Some(doc) = self.editor.active_mut() else {
+            return;
+        };
+        doc.selection = momark_core::Selection::new(from, to);
+        doc.goal_cell = None;
+        let target = self
+            .preview
+            .markdown
+            .session
+            .layout
+            .as_ref()
+            .and_then(|laid| {
+                let y = laid.content_y(laid.source_top(byte)?);
+                let diagram = laid.block_at_source(byte).and_then(|i| {
+                    let block = laid.block_at(i)?;
+                    let is_diagram = block.items().iter().any(|item| {
+                        matches!(item, momark_typeset::Item::Code { diagram: true, .. })
+                    });
+                    is_diagram.then_some(block.height)
+                });
+                Some((y, diagram))
+            });
+        if let Some((y, diagram)) = target {
+            if let Some(height) = diagram {
+                let area_h = self.preview.markdown.area.h;
+                let target = y + height * 0.5 - area_h * 0.5;
+                self.glide_pane_to(ScrollTarget::Markdown, target);
+            } else {
+                self.scroll_markdown_search_target(y);
             }
         }
         self.request_redraw();
+    }
+
+    /// 让查找匹配所在的内容高度 `y` 进入预览视口；已可见且不被顶部查找条遮挡时不滚动，
+    /// 否则滚到距顶部约三分之一屏处。
+    fn scroll_markdown_search_target(&mut self, y: f32) {
+        let scroll = self.preview.markdown.scroll();
+        let area = self.preview.markdown.area;
+        let bar = self.layout.search;
+        let covered = if bar.h > 0.0 && bar.w > 0.0 && bar.x < area.right() && bar.right() > area.x
+        {
+            (bar.bottom() - area.y).clamp(0.0, area.h)
+        } else {
+            0.0
+        };
+        let top = scroll + covered + 16.0;
+        let bottom = scroll + area.h - 24.0;
+        if y < top - 8.0 || y + 24.0 > bottom {
+            let target = (y - area.h * 0.36).max(0.0);
+            self.glide_pane_to(ScrollTarget::Markdown, target);
+        }
     }
 }

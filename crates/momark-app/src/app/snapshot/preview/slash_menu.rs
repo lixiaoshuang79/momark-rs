@@ -2,7 +2,7 @@
 
 use super::writing::source_doc;
 use super::*;
-use crate::app::preview::markdown::suggest::{QUICK_TITLE_H, SUGGEST_VISIBLE, quick_insert_layout};
+use crate::app::preview::markdown::suggest::{QUICK_TITLE_H, quick_insert_layout};
 use momark_render::Rect;
 use winit::dpi::PhysicalPosition;
 use winit::event::{MouseScrollDelta, TouchPhase};
@@ -82,7 +82,6 @@ fn assert_row_visible(app: &App, index: usize) {
 #[test]
 fn mouse_wheel_scrolls_slash_menu_and_clamps_at_both_ends() {
     let (mut app, dir) = source_doc("md-slash-wheel", "");
-    app.ui_tokens.is_momark = true;
     open_slash(&mut app);
     let max = max_scroll(&app);
     assert!(max > 0.0);
@@ -127,7 +126,6 @@ fn mouse_wheel_scrolls_slash_menu_and_clamps_at_both_ends() {
 #[test]
 fn trackpad_small_increments_accumulate_in_slash_menu() {
     let (mut app, dir) = source_doc("md-slash-trackpad", "");
-    app.ui_tokens.is_momark = true;
     open_slash(&mut app);
     let max = max_scroll(&app);
     let row_before = row_rect(&app, 3).expect("标题 1 可见");
@@ -169,7 +167,6 @@ fn trackpad_small_increments_accumulate_in_slash_menu() {
 #[test]
 fn clicking_a_row_after_slash_menu_scroll_accepts_that_row() {
     let (mut app, dir) = source_doc("md-slash-click", "");
-    app.ui_tokens.is_momark = true;
     open_slash(&mut app);
     assert_eq!(selected(&app), 0);
     assert!(row_rect(&app, 9).is_none(), "滚动前第 10 项不可见");
@@ -189,7 +186,6 @@ fn clicking_a_row_after_slash_menu_scroll_accepts_that_row() {
 #[test]
 fn keyboard_navigation_follows_scrolled_slash_menu() {
     let (mut app, dir) = source_doc("md-slash-keyboard", "");
-    app.ui_tokens.is_momark = true;
     open_slash(&mut app);
     let max = max_scroll(&app);
 
@@ -228,27 +224,25 @@ fn keyboard_navigation_follows_scrolled_slash_menu() {
 #[test]
 fn default_slash_menu_wheel_drops_overscroll_at_boundaries() {
     let (mut app, dir) = source_doc("md-slash-default-boundary", "");
-    app.ui_tokens.is_momark = false;
     open_slash(&mut app);
     let card = app.hits.suggest_card.unwrap();
     let inside = (card.x + 20.0, card.y + 20.0);
-    let total = app.preview.markdown.suggest.hits.len();
-    let last = total - SUGGEST_VISIBLE;
+    let max = max_scroll(&app);
     let target = app.scroll_target_at(inside.0, inside.1);
 
     // 向下滚到底停住；再多滚不积欠，界面最后一项可见。
     app.scroll_target_by(target, inside, false, (0.0, -10_000.0));
-    assert_eq!(app.preview.markdown.suggest.first, last);
+    assert!((scroll(&app) - max).abs() < 0.01, "{} / {max}", scroll(&app));
     app.scroll_target_by(target, inside, false, (0.0, -1_000.0));
-    assert_eq!(app.preview.markdown.suggest.first, last);
+    assert!((scroll(&app) - max).abs() < 0.01, "{} / {max}", scroll(&app));
 
     // 向上滚回顶部；再多滚不积欠，反向滚一格立即生效。
     app.scroll_target_by(target, inside, false, (0.0, 10_000.0));
-    assert_eq!(app.preview.markdown.suggest.first, 0);
+    assert_eq!(scroll(&app), 0.0);
     app.scroll_target_by(target, inside, false, (0.0, 1_000.0));
-    assert_eq!(app.preview.markdown.suggest.first, 0);
+    assert_eq!(scroll(&app), 0.0);
     app.scroll_target_by(target, inside, false, (0.0, -30.0));
-    assert_eq!(app.preview.markdown.suggest.first, 1);
+    assert!(scroll(&app) > 0.0);
 
     let _ = std::fs::remove_dir_all(&dir);
 }

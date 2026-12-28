@@ -50,6 +50,15 @@ impl ApplicationHandler<Envelope> for Momark {
                     app.user_event(event_loop, UserEvent::DesktopMenuAction(action));
                 }
             }
+            #[cfg(target_os = "macos")]
+            UserEvent::DesktopTheme { dark, index } => {
+                if let Some(app) = self.desktop_menu_window().and_then(|key| self.by_key(key)) {
+                    if app.window.hidden {
+                        app.user_event(event_loop, UserEvent::Reopen);
+                    }
+                    app.user_event(event_loop, UserEvent::DesktopTheme { dark, index });
+                }
+            }
             event => {
                 // 发出事件的窗口已经关掉了：后台任务的结果没有窗口接收，直接丢弃。
                 let to = if matches!(event, UserEvent::MenuCommand(_))
@@ -142,14 +151,22 @@ impl ApplicationHandler<Envelope> for Momark {
                 .chain(&self.settings)
                 .find(|slot| Some(slot.key) == key);
             let context = app.map(|slot| (slot.app.key_context(), slot.app.focus.is_field()));
-            crate::macos::refresh_desktop_menu(context, |action| {
-                let mut state =
-                    app.map_or_else(Default::default, |slot| slot.app.desktop_menu_state(action));
-                if action == crate::keymap::Action::NewWindow && self.template.is_none() {
-                    state.enabled = false;
-                }
-                state
-            });
+            crate::macos::refresh_desktop_menu(
+                context,
+                |action| {
+                    let mut state =
+                        app.map_or_else(Default::default, |slot| slot.app.desktop_menu_state(action));
+                    if action == crate::keymap::Action::NewWindow && self.template.is_none() {
+                        state.enabled = false;
+                    }
+                    state
+                },
+                |dark, index| {
+                    app.map_or_else(Default::default, |slot| {
+                        slot.app.desktop_theme_state(dark, index)
+                    })
+                },
+            );
         }
         let wake = self.next_wake();
         let ask = self.windows.iter().any(|slot| slot.app.asks_before_quit());

@@ -154,9 +154,9 @@ impl App {
             self.open_markdown_link(link);
         }
         if let Some((image, click_count)) = pending_image {
-            // 墨记 1.x：可编辑图片单击选中出工具条，双击才看大图；通用主题/不可编辑的
-            // 图片（预览态）维持原来的单击看大图。
-            if image.momark && image.editable && click_count.unwrap_or(1) < 2 {
+            // 墨记 1.x：可编辑图片单击选中出工具条，双击才看大图；不可编辑的预览图片
+            // 维持单击看大图。
+            if image.editable && click_count.unwrap_or(1) < 2 {
                 self.select_markdown_image(image);
             } else {
                 self.open_image_view(image);

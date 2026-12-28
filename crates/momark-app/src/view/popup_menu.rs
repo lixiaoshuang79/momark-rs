@@ -30,13 +30,9 @@ const WIDTH: (f32, f32) = (160.0, 420.0);
 pub(super) const MARGIN: f32 = 8.0;
 /// 行底色左右缩进的距离（逻辑像素）。
 pub(super) const ROW_INSET: f32 = 4.0;
-/// 菜单一行的高度：墨记主题同 1.x 的 `.rp-pop`（30），其余主题沿用 [`ROW`]。
+/// 菜单一行的高度：同 1.x 的 `.rp-pop`（30）。
 pub(super) fn menu_row(app: &App) -> f32 {
-    if app.ui_tokens.is_momark {
-        app.ui_tokens.spacing.menu_row_h
-    } else {
-        ROW
-    }
+    app.ui_tokens.spacing.menu_row_h
 }
 
 /// 选中底色上的文字颜色和次要文字颜色。
@@ -109,7 +105,6 @@ fn draw_level_posed(
 /// 绘制关闭后正在淡出的菜单残影；没有残影或已淡完时什么也不画。
 fn draw_ghost(app: &mut App, frame: &mut Frame<'_>) {
     if let Some((popup, workspace)) = app.motion.popup_last.take()
-        && app.ui_tokens.is_momark
         && let Some(clock) = app.clock(crate::app::animation::POPUP_LEAVE)
     {
         app.motion.popup_ghost = Some((popup, workspace, clock));
@@ -250,9 +245,7 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
             pose,
         );
     }
-    if app.ui_tokens.is_momark {
-        app.motion.popup_last = Some((popup.clone(), workspace));
-    }
+    app.motion.popup_last = Some((popup.clone(), workspace));
     if let Some(menu) = app.overlays.context_menu.as_mut() {
         menu.popup = Some(popup);
     }
@@ -385,7 +378,6 @@ fn draw_level(
 ) {
     let p = &app.palette;
     let tokens = app.ui_tokens;
-    let momark = tokens.is_momark;
     let base_row = menu_row(app);
     let card = level.rect;
     let clip = card.inset(0.0, POPUP_PAD);
@@ -556,10 +548,8 @@ fn draw_level(
 
             let hovered = level.hover == Some(i);
             let current_path = matches!(icon, Some(MenuIcon::NotebookFolder { current: true }));
-            // 墨记主题同 1.x：悬停只铺一层淡墨色底，文字不反白。
-            let (ink, dim) = if hovered && !workspace && !momark {
-                band_ink(p)
-            } else if current_path {
+            // 墨记 1.x：悬停只铺一层淡墨色底，文字不反白。
+            let (ink, dim) = if current_path {
                 (p.text_muted, p.text_dim)
             } else if enabled && destructive {
                 (p.error, p.text_dim)
@@ -705,20 +695,14 @@ fn draw_level(
                 .w_full()
                 .h_full()
                 .pr((right_pad - ROW_INSET).max(0.0))
-                .rounded(if momark {
-                    tokens.radii.menu_item
-                } else {
-                    RADIUS_ROW
-                })
+                .rounded(tokens.radii.menu_item)
                 .child(lead_slot)
                 .child(text_col);
             if hovered {
                 band = band.bg(if workspace {
                     p.hover
-                } else if momark {
-                    tokens.colors.menu_item_hover
                 } else {
-                    p.accent_fill
+                    tokens.colors.menu_item_hover
                 });
             }
             if !key.is_empty() {
@@ -790,16 +774,12 @@ fn draw_level(
         })
         .flex_1();
 
-    // 墨记主题同 1.x 的 `.rp-pop`：圆角 11、`surface-2` 底与三层菜单阴影。
-    let (card_bg, card_radius, card_frame) = if momark {
-        (
-            tokens.colors.surface_2,
-            tokens.radii.popup,
-            tokens.card_frame_menu(),
-        )
-    } else {
-        (p.popup_bg, RADIUS_POPUP, p.card_frame())
-    };
+    // 墨记 1.x 的 `.rp-pop`：圆角 11、`surface-2` 底与三层菜单阴影。
+    let (card_bg, card_radius, card_frame) = (
+        tokens.colors.surface_2,
+        tokens.radii.popup,
+        tokens.card_frame_menu(),
+    );
     let tree: Node<'_, ()> = ui::vstack()
         .w(card.w)
         .h(card.h)

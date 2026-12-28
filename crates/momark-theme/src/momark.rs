@@ -1,5 +1,4 @@
-//! Momark 系列主题：为长时间写代码设计的两深两浅四套配色，也是默认的主题（深色「Momark 夜航」、
-//! 浅色「Momark 晴昼」）。
+//! 墨记内置配色：墨记 1.x 招牌浅/深色，以及六套可选的墨记主题（晴昼、宣纸、晨雾、夜航、远山、墨砚）。
 //!
 //! 取色按可测量的对比度约束：底色不用纯黑纯白；正文至少 7:1（WCAG AAA），次要文字与注释至少
 //! 4.5:1，其余语法色至少 6:1，强调色底上的文字至少 4.5:1。语法色按 `OKLCH` 取相同的明度和彩度，
@@ -12,7 +11,7 @@ const fn hex(rgb: u32) -> Rgba {
     Rgba::hex(rgb)
 }
 
-/// 「Momark 夜航」：默认的深色主题，蓝灰炭底。
+/// 「墨记 · 夜航」：默认的深色主题，蓝灰炭底。
 ///
 /// 橙色关键字、浅蓝函数、青色类型、海绿字符串、兰紫数字、浅金装饰器、粉色属性名；底色不用纯黑，
 /// 避免长时间阅读时纯黑底与亮字之间的强对比。
@@ -63,8 +62,8 @@ pub static MOMARK_NIGHT: Palette = Palette::build(Tokens {
     ],
 });
 
-/// 「Momark 远山」：「Momark 夜航」的柔和版，底色亮一档的岩灰、正文稍暗，明暗反差小，适合白天开灯的
-/// 房间；色相和「Momark 夜航」一一对应。
+/// 「墨记 · 远山」：「墨记 · 夜航」的柔和版，底色亮一档的岩灰、正文稍暗，明暗反差小，适合白天开灯的
+/// 房间；色相和「墨记 · 夜航」一一对应。
 pub static MOMARK_SLATE: Palette = Palette::build(Tokens {
     dark: true,
     frame: hex(0x1E2127),
@@ -112,7 +111,7 @@ pub static MOMARK_SLATE: Palette = Palette::build(Tokens {
     ],
 });
 
-/// 「Momark 晴昼」：默认的浅色主题，略带灰的白底。
+/// 「墨记 · 晴昼」：默认的浅色主题，略带灰的白底。
 ///
 /// 柔和炭灰正文（`#333333`）与低饱和钢蓝链接（`#3975B1`），搭配砖红关键字、蓝色函数、钢青类型、
 /// 深绿字符串、靛紫数字、橄榄装饰器、梅红属性名；底色不用纯白，以降低屏幕亮度高时的眩光。
@@ -163,9 +162,9 @@ pub static MOMARK_DAY: Palette = Palette::build(Tokens {
     ],
 });
 
-/// 「Momark 宣纸」：「Momark 晴昼」的暖色版，米白的纸底、暖灰的字与松绿强调色。
+/// 「墨记 · 宣纸」：「墨记 · 晴昼」的暖色版，米白的纸底、暖灰的字与松绿强调色。
 ///
-/// 色相与「Momark 晴昼」一一对应，再按纸底略微压暗，使在暖色底上的对比度与「Momark 晴昼」一致。
+/// 色相与「墨记 · 晴昼」一一对应，再按纸底略微压暗，使在暖色底上的对比度与「墨记 · 晴昼」一致。
 pub static MOMARK_PAPER: Palette = Palette::build(Tokens {
     dark: false,
     frame: hex(0xEAE6DE),
@@ -213,7 +212,7 @@ pub static MOMARK_PAPER: Palette = Palette::build(Tokens {
     ],
 });
 
-/// 「Momark 晨雾」：冷调雾灰浅色主题，柔和冷灰纸面配低饱和钴蓝强调色。
+/// 「墨记 · 晨雾」：冷调雾灰浅色主题，柔和冷灰纸面配低饱和钴蓝强调色。
 pub static MOMARK_MIST: Palette = Palette::build(Tokens {
     dark: false,
     frame: hex(0xE2E6EC),
@@ -261,7 +260,7 @@ pub static MOMARK_MIST: Palette = Palette::build(Tokens {
     ],
 });
 
-/// 「Momark 墨砚」：暖调深褐炭黑主题，柔和象牙白正文配暖金珀强调色。
+/// 「墨记 · 墨砚」：暖调深褐炭黑主题，柔和象牙白正文配暖金珀强调色。
 pub static MOMARK_INK: Palette = Palette::build(Tokens {
     dark: true,
     frame: hex(0x151412),

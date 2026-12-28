@@ -320,7 +320,7 @@ impl App {
         let hits = match kind {
             Kind::Command => {
                 let mut hits: Vec<Hit> =
-                    super::slash::command_hits(&basis.0, self.ui_tokens.is_momark)
+                    super::slash::command_hits(&basis.0)
                         .into_iter()
                         .map(Hit::Command)
                         .collect();
@@ -759,9 +759,6 @@ impl App {
 
     /// 返回墨记主题 `/` 快速插入列表正在显示的命令；不是快速插入列表时返回 `None`。
     pub(crate) fn quick_insert_commands(&self) -> Option<Vec<super::slash::Slash>> {
-        if !self.ui_tokens.is_momark {
-            return None;
-        }
         let suggest = &self.preview.markdown.suggest;
         suggest.at.as_ref()?;
         let mut commands = Vec::with_capacity(suggest.hits.len());

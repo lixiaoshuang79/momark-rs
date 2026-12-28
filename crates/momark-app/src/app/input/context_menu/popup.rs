@@ -551,12 +551,10 @@ impl App {
                     *numbered += 1;
                     // 墨记主题下，适应宽度 / 移动端样式两项画成迷你开关（1.x `.mi-switch`），
                     // 不是打勾；其余行为（点击切换、编号找回命令）与普通命令行相同。
-                    if self.ui_tokens.is_momark
-                        && matches!(
-                            command,
-                            MenuCommand::WebFitWidth | MenuCommand::WebMobileMode
-                        )
-                    {
+                    if matches!(
+                        command,
+                        MenuCommand::WebFitWidth | MenuCommand::WebMobileMode
+                    ) {
                         rows.push(PopupRow::Switch {
                             label: self.menu_label(*command),
                             icon: self.menu_icon_kind(*command),
@@ -992,6 +990,9 @@ impl App {
         }
         if let MenuCommand::DesktopAction(action) = command {
             return self.desktop_menu_state(action).checked;
+        }
+        if let MenuCommand::ThemePreset { dark, index } = command {
+            return self.desktop_theme_state(dark, index).checked;
         }
         if command == MenuCommand::ToggleFullscreen {
             return self.is_fullscreen();

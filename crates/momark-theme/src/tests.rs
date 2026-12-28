@@ -297,24 +297,24 @@ fn all_builtin_aliases_resolve_to_the_same_palette() {
 }
 
 #[test]
-fn builtin_themes_keep_clean_default_typography_and_aliases() {
+fn builtin_themes_use_momark_typography_and_aliases() {
     for entry in LIGHT_THEMES.iter().chain(&DARK_THEMES) {
         let theme = Theme::builtin(entry);
         assert_eq!(theme.fonts, ThemeFonts::default(), "{}", entry.id);
         let variant = theme.variant(entry.palette.dark).unwrap();
-        // 墨记招牌主题（momark.light/dark）用 1.x 的正文排版与内容区配色；其余内置预设主题
-        // （momark.day 等，虽同样挂在 momark. 命名空间下）保持引擎默认排版。
-        let (style, colors) = if is_signature_id(entry.canonical_id) {
-            (TypesetStyle::MOMARK, DocColors::momark(entry.palette.dark))
-        } else {
-            (TypesetStyle::BUILTIN, DocColors::default())
-        };
-        assert_eq!(variant.style, style, "{}", entry.id);
-        assert_eq!(variant.colors, colors, "{}", entry.id);
+        // 全部内置主题（含原 Plinth 预设改名而来的晴昼、宣纸、晨雾、夜航、远山、墨砚）
+        // 统一使用墨记 1.x 的正文排版与内容区配色。
+        assert_eq!(variant.style, TypesetStyle::MOMARK, "{}", entry.id);
+        assert_eq!(
+            variant.colors,
+            DocColors::momark(entry.palette.dark),
+            "{}",
+            entry.id
+        );
     }
     assert_eq!(TypesetStyle::MOMARK.table, TableStyle::Cells);
     assert_eq!(TypesetStyle::MOMARK.font_size, Some(15.0));
-    // 墨记的两套主题排在首位（默认），Momark 原有主题的旧别名整体后移一位。
+    // 墨记的两套主题排在首位（默认），六套墨记可选主题的旧别名整体后移一位。
     assert_eq!(theme_index(false, Some("momark.light")), 0);
     assert_eq!(theme_index(true, Some("momark-dark")), 0);
     assert_eq!(theme_index(false, Some("momark.momark-paper")), 2);

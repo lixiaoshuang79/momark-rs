@@ -79,7 +79,7 @@ impl App {
                 .hits
                 .markdown_images
                 .iter()
-                .find(|i| i.rect == sel && i.momark && i.editable)
+                .find(|i| i.rect == sel && i.editable)
                 .is_some_and(|i| i.hover_contains(x, y, area));
             if !still_on {
                 self.preview.markdown.image_selected = None;

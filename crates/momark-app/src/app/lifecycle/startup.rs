@@ -80,10 +80,7 @@ impl App {
             opened_terminal: None,
             one_off: Default::default(),
             palette: Palette(*momark_theme::DARK_THEMES[0].palette),
-            ui_tokens: UiTokens::for_theme(
-                momark_theme::DARK_THEMES[0].canonical_id,
-                &Palette(*momark_theme::DARK_THEMES[0].palette),
-            ),
+            ui_tokens: UiTokens::for_palette(&Palette(*momark_theme::DARK_THEMES[0].palette)),
             active_theme: std::sync::Arc::new(momark_theme::Theme::builtin(
                 &momark_theme::DARK_THEMES[0],
             )),
@@ -352,9 +349,15 @@ impl App {
             });
 
             let desktop_menu = proxy.clone();
-            crate::macos::install_desktop_menu(move |action| {
-                let _ = desktop_menu.send_event(UserEvent::DesktopMenuAction(action));
-            });
+            let desktop_theme = proxy.clone();
+            crate::macos::install_desktop_menu(
+                move |action| {
+                    let _ = desktop_menu.send_event(UserEvent::DesktopMenuAction(action));
+                },
+                move |dark, index| {
+                    let _ = desktop_theme.send_event(UserEvent::DesktopTheme { dark, index });
+                },
+            );
 
             let reopen = proxy.clone();
             crate::macos::on_reopen(move || {

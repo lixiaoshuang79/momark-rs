@@ -15,9 +15,11 @@ use super::*;
 type Handler = Box<dyn Fn(Action) + Send + Sync>;
 
 static HANDLER: OnceLock<Handler> = OnceLock::new();
+static THEME_HANDLER: OnceLock<Box<dyn Fn(bool, usize) + Send + Sync>> = OnceLock::new();
 
 thread_local! {
     static ITEMS: RefCell<Vec<CommandItem>> = const { RefCell::new(Vec::new()) };
+    static THEME_ITEMS: RefCell<Vec<ThemeCommandItem>> = const { RefCell::new(Vec::new()) };
     static KEY_CONTEXT: Cell<Option<(Context, bool)>> = const { Cell::new(None) };
 }
 
@@ -27,12 +29,20 @@ struct CommandItem {
     state: MenuState,
 }
 
+struct ThemeCommandItem {
+    item: Retained<AnyObject>,
+    dark: bool,
+    index: usize,
+    state: MenuState,
+}
+
 /// 在原生菜单上显示的命令可用性（与跨平台桌面菜单共用 [`DesktopMenuState`](crate::app::desktop_menu::DesktopMenuState)）。
 use crate::app::desktop_menu::DesktopMenuState as MenuState;
 
 enum Entry {
     Command(Action),
     Group(&'static str, &'static [Action]),
+    Themes(&'static str),
     System(&'static str, Sel),
     Link(&'static str, &'static str),
     Divider,
@@ -43,6 +53,7 @@ impl From<DesktopEntry> for Entry {
         match entry {
             DesktopEntry::Command(action) => Self::Command(action),
             DesktopEntry::Group(title, actions) => Self::Group(title, actions),
+            DesktopEntry::Themes(title) => Self::Themes(title),
             DesktopEntry::Link(title, url) => Self::Link(title, url),
             DesktopEntry::ToggleFullscreen | DesktopEntry::Divider => Self::Divider,
         }
@@ -57,6 +68,23 @@ extern "C-unwind" fn run_action(_this: *mut AnyObject, _cmd: Sel, sender: *mut A
     };
     if let Some(handler) = HANDLER.get() {
         handler(action);
+    }
+}
+
+extern "C-unwind" fn run_theme_action(_this: *mut AnyObject, _cmd: Sel, sender: *mut AnyObject) {
+    // SAFETY: 由主线程上的 NSMenuItem 派发，sender 是有效的菜单项；tag 编码了浅/深主题下标。
+    let tag: isize = unsafe { msg_send![sender, tag] };
+    let Some(tag) = usize::try_from(tag).ok() else {
+        return;
+    };
+    let light = momark_theme::LIGHT_THEMES.len();
+    let (dark, index) = if tag >= light {
+        (true, tag - light)
+    } else {
+        (false, tag)
+    };
+    if let Some(handler) = THEME_HANDLER.get() {
+        handler(dark, index);
     }
 }
 
@@ -139,15 +167,39 @@ fn apply_states() {
             }
         }
     });
+    THEME_ITEMS.with_borrow(|items| {
+        for entry in items {
+            let state = entry.state;
+            // SAFETY: 同上。
+            unsafe {
+                let () = msg_send![&*entry.item, setEnabled: Bool::new(state.enabled)];
+                let () = msg_send![&*entry.item, setHidden: Bool::new(state.hidden)];
+                let () = msg_send![&*entry.item, setState: isize::from(state.checked)];
+            }
+        }
+    });
 }
 
 /// 同步当前键窗口的命令状态，鼠标移动等不改变可用性的事件不写 `AppKit` 属性。
-pub(crate) fn refresh(context: Option<(Context, bool)>, state: impl Fn(Action) -> MenuState) {
+pub(crate) fn refresh(
+    context: Option<(Context, bool)>,
+    state: impl Fn(Action) -> MenuState,
+    theme_state: impl Fn(bool, usize) -> MenuState,
+) {
     KEY_CONTEXT.set(context);
-    let changed = ITEMS.with_borrow_mut(|items| {
+    let mut changed = ITEMS.with_borrow_mut(|items| {
         let mut changed = false;
         for entry in items {
             let updated = state(entry.action);
+            changed |= updated != entry.state;
+            entry.state = updated;
+        }
+        changed
+    });
+    changed |= THEME_ITEMS.with_borrow_mut(|items| {
+        let mut changed = false;
+        for entry in items {
+            let updated = theme_state(entry.dark, entry.index);
             changed |= updated != entry.state;
             entry.state = updated;
         }
@@ -213,14 +265,18 @@ pub(crate) fn add_native_update_item() {
 }
 
 /// 在原生应用菜单与窗口菜单之间加入编辑器的菜单，并保留系统窗口列表和程序坞行为。
-pub(crate) fn install(run: impl Fn(Action) + Send + Sync + 'static) {
-    if HANDLER.set(Box::new(run)).is_err() {
+pub(crate) fn install(
+    run: impl Fn(Action) + Send + Sync + 'static,
+    run_theme: impl Fn(bool, usize) + Send + Sync + 'static,
+) {
+    if HANDLER.set(Box::new(run)).is_err() || THEME_HANDLER.set(Box::new(run_theme)).is_err() {
         return;
     }
     let Some(delegate_class) = AnyClass::get(DELEGATE) else {
         return;
     };
     add_method(delegate_class, c"momarkDesktopAction:", run_action);
+    add_method(delegate_class, c"momarkDesktopTheme:", run_theme_action);
     add_method(delegate_class, c"momarkOpenHelpLink:", open_link);
     add_method(delegate_class, c"menuWillOpen:", menu_will_open);
     add_method(delegate_class, c"menuDidClose:", menu_did_close);
@@ -345,6 +401,7 @@ unsafe fn append(menu: &AnyObject, entry: &Entry, target: &AnyObject) {
                     item
                 })
             }
+            Entry::Themes(title) => themes_submenu(title, target),
             Entry::System(title, selector) => native_item(title, Some(*selector)),
             Entry::Link(title, url) => native_item(title, Some(sel!(momarkOpenHelpLink:)))
                 .and_then(|item| {
@@ -361,6 +418,76 @@ unsafe fn append(menu: &AnyObject, entry: &Entry, target: &AnyObject) {
         if let Some(item) = item {
             let () = msg_send![menu, addItem: &*item];
         }
+    }
+}
+
+/// 「视图 → 主题」子菜单：跟随系统/浅色/深色，再列出全部内置主题。
+///
+/// # Safety
+/// 须在主线程调用，target 必须在菜单项存在期间保持有效。
+unsafe fn themes_submenu(title: &str, target: &AnyObject) -> Option<Retained<AnyObject>> {
+    let label = ns_string(title)?;
+    // SAFETY: 主线程且委托有效，由调用方保证。菜单由 Retained 持有并交给子菜单项。
+    unsafe {
+        let menu: *mut AnyObject = msg_send![class!(NSMenu), alloc];
+        let menu: *mut AnyObject = msg_send![menu, initWithTitle: &*label];
+        let menu = Retained::from_raw(menu)?;
+        let () = msg_send![&*menu, setDelegate: target];
+        let () = msg_send![&*menu, setAutoenablesItems: Bool::NO];
+        for action in [Action::ThemeAuto, Action::ThemeLight, Action::ThemeDark] {
+            if let Some(item) = action_item(action, target) {
+                let () = msg_send![&*menu, addItem: &*item];
+            }
+        }
+        let separator: *mut AnyObject = msg_send![class!(NSMenuItem), separatorItem];
+        let separator = Retained::retain(separator)?;
+        let () = msg_send![&*menu, addItem: &*separator];
+        let light = momark_theme::LIGHT_THEMES.len();
+        for (dark, themes) in [
+            (false, &momark_theme::LIGHT_THEMES[..]),
+            (true, &momark_theme::DARK_THEMES[..]),
+        ] {
+            if dark {
+                let separator: *mut AnyObject = msg_send![class!(NSMenuItem), separatorItem];
+                let separator = Retained::retain(separator)?;
+                let () = msg_send![&*menu, addItem: &*separator];
+            }
+            for (index, entry) in themes.iter().enumerate() {
+                let tag = if dark { light + index } else { index };
+                if let Some(item) = theme_item(&entry.name, tag, dark, index, target) {
+                    let () = msg_send![&*menu, addItem: &*item];
+                }
+            }
+        }
+        let item = native_item(title, None)?;
+        let () = msg_send![&*item, setSubmenu: &*menu];
+        Some(item)
+    }
+}
+
+/// # Safety
+/// 须在主线程调用，target 须在菜单项存在期间保持有效。
+unsafe fn theme_item(
+    title: &str,
+    tag: usize,
+    dark: bool,
+    index: usize,
+    target: &AnyObject,
+) -> Option<Retained<AnyObject>> {
+    // SAFETY: 主线程由调用方保证。
+    unsafe {
+        let item = native_item(title, Some(sel!(momarkDesktopTheme:)))?;
+        let () = msg_send![&*item, setTarget: target];
+        let () = msg_send![&*item, setTag: tag as isize];
+        THEME_ITEMS.with_borrow_mut(|items| {
+            items.push(ThemeCommandItem {
+                item: item.clone(),
+                dark,
+                index,
+                state: MenuState::default(),
+            })
+        });
+        Some(item)
     }
 }
 

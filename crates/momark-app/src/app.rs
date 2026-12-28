@@ -185,6 +185,9 @@ pub enum UserEvent {
     /// An action chosen from the macOS menu bar.
     #[cfg(target_os = "macos")]
     DesktopMenuAction(crate::keymap::Action),
+    /// 从 macOS 菜单栏「视图 → 主题」选择的内置主题（`dark` 为槽位极性，`index` 为内置列表下标）。
+    #[cfg(target_os = "macos")]
+    DesktopTheme { dark: bool, index: usize },
     /// 删除确认框中确认了删除，参数是要删除的各个路径，以及是否不经废纸篓直接删除。
     Delete(Vec<PathBuf>, bool),
     /// 「要保存修改吗」提示框中的一个按钮被点击。

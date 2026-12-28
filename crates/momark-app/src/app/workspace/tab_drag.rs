@@ -99,8 +99,7 @@ impl App {
         // 记下当前窗格：`tab_enter` 是 `App` 级全局状态，`with_pane` 会把其他窗格（如右栏
         // 停靠文档）临时换成「当前」复用同一套绘制代码，不记窗格的话那些窗格会被一起套上
         // 这个入场动画（曾经的真实 bug：切左侧标签时右栏分屏的文档也跟着闪动一下）。
-        if self.ui_tokens.is_momark
-            && let Some(active) = self.editor.active
+        if let Some(active) = self.editor.active
             && active != index
         {
             let sign = if index > active { 1.0 } else { -1.0 };
@@ -193,7 +192,7 @@ impl App {
         &self,
         drag: TabDrag,
     ) -> Option<(momark_render::Rect, std::path::PathBuf)> {
-        if !self.ui_tokens.is_momark || !drag.moving || !drag.outside {
+        if !drag.moving || !drag.outside {
             return None;
         }
         let docs = self.dragged_block(drag);

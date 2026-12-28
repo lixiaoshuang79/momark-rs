@@ -406,12 +406,17 @@ impl App {
         self.bars.find.pending_jump = None;
 
         let preview = self.markdown_focused();
+        // 可编辑的整页预览：查找在原文上进行，但滚动要按排版后的预览位置来，避免跳到源文行号对不上。
+        let live_preview = !preview
+            && self.markdown_live()
+            && self.markdown_shown_area() == Some(self.layout.editor);
         let side = self
             .editor
             .active()
             .and_then(|doc| self.bars.search.snapshot_side(doc));
         match self.bars.search.next_from(pos, backwards) {
             Some((start, end)) if preview => self.select_in_markdown(start, end),
+            Some((start, end)) if live_preview => self.reveal_markdown_live_match(start, end),
             Some((start, end)) if let Some(side) = side => self.reveal_diff_match(side, start, end),
             Some((start, end)) => self.reveal_match(start, end),
             None if !self.bars.search.is_complete() => {

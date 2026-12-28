@@ -259,8 +259,7 @@ fn cubic_bezier_matches_endpoints_and_monotonic_s_curve() {
 
 #[test]
 fn ui_tokens_match_momark_light_and_dark_spec_values() {
-    let light = UiTokens::for_theme("momark.light", &Palette(momark_theme::MOMARK_LIGHT));
-    assert!(light.is_momark);
+    let light = UiTokens::for_palette(&Palette(momark_theme::MOMARK_LIGHT));
     assert!(!light.dark);
     assert_eq!(light.colors.bg, Color::hex(0xFCFCFB));
     assert_eq!(light.colors.surface_2, Color::hex(0xFFFFFF));
@@ -277,8 +276,7 @@ fn ui_tokens_match_momark_light_and_dark_spec_values() {
     assert_eq!(light.motion.tab_indicator, Duration::from_millis(300));
     assert_eq!(light.motion.ease_tab_indicator, CubicBezier::TAB_INDICATOR);
 
-    let dark = UiTokens::for_theme("momark.dark", &Palette(momark_theme::MOMARK_DARK));
-    assert!(dark.is_momark);
+    let dark = UiTokens::for_palette(&Palette(momark_theme::MOMARK_DARK));
     assert!(dark.dark);
     assert_eq!(dark.colors.bg, Color::hex(0x151515));
     assert_eq!(dark.colors.surface_1, Color::hex(0x1A1A19));
@@ -286,8 +284,9 @@ fn ui_tokens_match_momark_light_and_dark_spec_values() {
     assert_eq!(dark.colors.accent, Color::hex(0x7FA6CC));
     assert_eq!(dark.colors.selected, Color::hex(0x3D5A80).alpha(0.40));
 
-    let momark = UiTokens::for_theme("momark.day", &Palette(momark_theme::MOMARK_DAY));
-    assert!(!momark.is_momark);
-    assert_eq!(momark.colors.bg, momark_theme::MOMARK_DAY.editor_bg);
-    assert_eq!(momark.colors.accent, momark_theme::MOMARK_DAY.accent);
+    let day = UiTokens::for_palette(&Palette(momark_theme::MOMARK_DAY));
+    assert_eq!(day.colors.bg, momark_theme::MOMARK_DAY.editor_bg);
+    assert_eq!(day.colors.accent, momark_theme::MOMARK_DAY.accent);
+    assert_eq!(day.radii, light.radii);
+    assert_eq!(day.spacing, light.spacing);
 }

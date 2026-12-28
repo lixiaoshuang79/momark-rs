@@ -17,8 +17,7 @@ impl App {
     /// （符号、标题、文件夹等其他列表仍用原来的面板）。
     pub(crate) fn momark_palette_card(&self) -> bool {
         let p = &self.overlays.picker;
-        if !self.ui_tokens.is_momark
-            || !p.open
+        if !p.open
             || p.notebook.is_some()
             || p.property.is_some()
             || p.places.is_some()

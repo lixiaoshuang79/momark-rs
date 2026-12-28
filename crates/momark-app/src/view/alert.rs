@@ -65,7 +65,6 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
 /// 构造提示框卡片的声明式界面树。
 fn build_card(app: &App, alert: &InAppAlert, min_w: f32, max_w: f32) -> Node<'static, AlertPart> {
     let p = &app.palette;
-    let momark = app.ui_tokens.is_momark;
     let (size, small) = (app.fonts.ui, app.fonts.ui_small);
 
     let text_block = ui::vstack()
@@ -130,16 +129,8 @@ fn build_card(app: &App, alert: &InAppAlert, min_w: f32, max_w: f32) -> Node<'st
         .max_w(max_w)
         .p(PAD)
         .gap(PAD)
-        .bg(if momark {
-            app.ui_tokens.colors.surface_2
-        } else {
-            p.editor_bg
-        })
-        .rounded(if momark {
-            app.ui_tokens.radii.dialog
-        } else {
-            RADIUS_CARD
-        })
+        .bg(app.ui_tokens.colors.surface_2)
+        .rounded(app.ui_tokens.radii.dialog)
         .card_frame(p.card_frame())
         .child(text_block)
         .child(footer)

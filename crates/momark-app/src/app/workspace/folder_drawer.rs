@@ -3,7 +3,7 @@
 //! 锚在标签栏 `.tb-folder` 按钮正下方的临时浮层（宽 348px、圆角 13px、抽屉阴影）：
 //! - 列出当前工作区目录或当前独立文档所在目录的文件；
 //! - 支持关键词过滤、Markdown / 全部类型胶囊筛选、名称/修改时间排序切换、键盘 `↑↓ / ↵ / Esc`；
-//! - 底部保留「打开文件夹…」与「完整侧栏」入口，完整保留 Momark 原有工作区文件树、全局搜索与大纲侧栏。
+//! - 底部保留「打开文件夹…」与「完整侧栏」入口，完整保留工作区文件树、全局搜索与大纲侧栏。
 
 use std::path::PathBuf;
 
@@ -153,12 +153,9 @@ impl App {
         fd.selected = 0;
         fd.scroll = 0.0;
         fd.hover = None;
-        self.panels.folder_drawer.motion = if self.ui_tokens.is_momark {
-            self.clock(self.ui_tokens.motion.drawer_in)
-                .map(|c| (true, c))
-        } else {
-            None
-        };
+        self.panels.folder_drawer.motion = self
+            .clock(self.ui_tokens.motion.drawer_in)
+            .map(|c| (true, c));
         self.request_redraw();
     }
 
@@ -172,12 +169,9 @@ impl App {
         fd.hover = None;
         fd.hits.clear();
         fd.card = Rect::default();
-        self.panels.folder_drawer.motion = if self.ui_tokens.is_momark {
-            self.clock(std::time::Duration::from_millis(160))
-                .map(|c| (false, c))
-        } else {
-            None
-        };
+        self.panels.folder_drawer.motion = self
+            .clock(std::time::Duration::from_millis(160))
+            .map(|c| (false, c));
         self.request_redraw();
     }
 

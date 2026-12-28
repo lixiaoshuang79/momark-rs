@@ -1,3 +1,18 @@
+## 2.0.1 Alpha · 2026-12-28
+
+### ✨ Feature
+
+- Reworked `⌘F` search highlighting and navigation: the current match's line gets a full-width band, the keyword itself gets a stronger background with deeper bold text, editable preview scrolls the match into view below the search bar, and matches inside Mermaid diagrams are highlighted with the diagram centered.
+- The View → Theme menu now lists all 8 built-in themes (MoMark Light, Day, Paper, Mist, Dark, Night, Slate, Ink); choosing one switches immediately and shows a checkmark.
+
+### ⚡ Optimization
+
+- All six built-in themes now use MoMark 1.x typography, UI tokens, font stack and interaction styling while keeping their own palettes; custom themes also default to MoMark styling. Removed the old Plinth theme branches, legacy slash commands and icons.
+
+### 🐛 Fixed
+
+- Fixed several annotation history layout issues: long diffs overflowing onto buttons, code or bold snippets wrapping with the wrong font width and spilling into the other column, misaligned side-by-side before/now panes, overlapping group headers and labels, and the misplaced "Only changed" funnel icon.
+
 ## 2.0.0-alpha.8 · 2026-12-28
 
 ### 🐛 Fixed

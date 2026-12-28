@@ -1,7 +1,7 @@
 //! 主题化界面令牌：随当前主题切换的圆角、间距、阴影、表面色与动效曲线。
 //!
 //! 墨记主题（`momark-light` / `momark-dark`）直接对应墨记 1.x `tokens.css` 的精确数值；
-//! Momark 原有主题按各自配色派生对应的表面、阴影与语义色，并沿用一致的外壳几何与动效令牌。
+//! 其余墨记主题（晴昼、宣纸、晨雾、夜航、远山、墨砚）与自定义主题按各自配色派生表面、阴影与语义色，外壳几何与动效沿用墨记令牌。
 
 use std::time::Duration;
 
@@ -314,8 +314,6 @@ pub struct UiColors {
 /// 一套完整的主题化界面设计令牌。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct UiTokens {
-    /// 当前是否属于墨记官方主题（`momark-light` / `momark-dark`）。
-    pub is_momark: bool,
     /// 当前是否为深色外观。
     pub dark: bool,
     pub radii: UiRadii,
@@ -395,7 +393,6 @@ impl UiTokens {
     /// 「墨记 · 浅色」完整界面令牌（对照 `momark-tokens.json` light 分支）。
     pub const fn momark_light() -> Self {
         Self {
-            is_momark: true,
             dark: false,
             radii: UiRadii::MOMARK,
             spacing: UiSpacing::MOMARK,
@@ -473,7 +470,6 @@ impl UiTokens {
     /// 「墨记 · 深色」完整界面令牌（对照 `momark-tokens.json` dark 分支）。
     pub const fn momark_dark() -> Self {
         Self {
-            is_momark: true,
             dark: true,
             radii: UiRadii::MOMARK,
             spacing: UiSpacing::MOMARK,
@@ -548,23 +544,7 @@ impl UiTokens {
         }
     }
 
-    /// 按主题 id 与配色生成对应的界面令牌：墨记主题取精确规范值，其余主题从配色派生。
-    ///
-    /// `momark.light`/`momark.dark` 是精确命中的墨记招牌外观；其余预设主题（`momark.day`、
-    /// `momark.ink` 等）如今共用同一个 `momark.` 前缀作为产品命名空间，不能再按前缀判断，
-    /// 否则会被误判成墨记外观，`is_momark` 恒为 `true`。
-    pub fn for_theme(theme_id: &str, palette: &Palette) -> Self {
-        if momark_theme::is_signature_id(theme_id) {
-            return if palette.dark {
-                Self::momark_dark()
-            } else {
-                Self::momark_light()
-            };
-        }
-        Self::derived(palette)
-    }
-
-    /// 仅由 [`Palette`] 推导界面令牌：识别内置墨记浅/深色配色，其余主题按配色派生。
+    /// 仅由 [`Palette`] 推导界面令牌：识别内置墨记浅/深色配色，其余主题按配色派生墨记令牌。
     pub fn for_palette(palette: &Palette) -> Self {
         if !palette.dark
             && palette.editor_bg == Color::hex(0xFCFCFB)
@@ -581,7 +561,8 @@ impl UiTokens {
         Self::derived(palette)
     }
 
-    /// 从任意非墨记主题的 [`Palette`] 派生一套兼容新外壳的界面令牌。
+    /// 从任意主题的 [`Palette`] 派生一套墨记界面令牌：结构与圆角、间距、动效沿用墨记令牌，
+    /// 颜色取自主题配色。
     pub fn derived(p: &Palette) -> Self {
         let base = if p.dark {
             Self::momark_dark()
@@ -599,7 +580,6 @@ impl UiTokens {
             Color::hex(0x000000).mix(p.accent, 0.14)
         };
         Self {
-            is_momark: false,
             dark: p.dark,
             radii: base.radii,
             spacing: base.spacing,

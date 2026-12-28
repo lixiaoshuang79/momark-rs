@@ -10,7 +10,6 @@ fn momark_quick_insert_lists_1x_items_and_table_opens_the_chessboard() {
     use crate::app::preview::markdown::suggest::Hit;
     use winit::keyboard::{Key, NamedKey};
     let (mut app, dir) = source_doc("md-quick-insert", "");
-    app.ui_tokens.is_momark = true;
     app.track_suggest();
     app.run(momark_editor::Command::Insert("/".into()));
     app.track_suggest();
@@ -64,12 +63,10 @@ fn momark_image_toolbar_aligns_images_like_1x() {
     let md_path = dir.join("align.md");
     std::fs::write(&md_path, "# 图\n\n![示意](a.png)\n\n后文\n").unwrap();
     let mut app = app_with(&md_path, false);
-    app.ui_tokens.is_momark = true;
     paint(&mut app);
     app.set_preview_mode(PreviewMode::Preview);
     settle(&mut app);
     let image = *app.hits.markdown_images.first().expect("图片画出来了");
-    assert!(image.momark);
     assert!(image.editable);
     let area = app.preview.markdown.area;
     let overlay = image.overlay_layout(area).unwrap();
@@ -117,7 +114,6 @@ fn momark_image_toolbar_opens_on_click_not_hover() {
     let md_path = dir.join("click.md");
     std::fs::write(&md_path, "# 图\n\n![示意](a.png)\n\n后文\n").unwrap();
     let mut app = app_with(&md_path, false);
-    app.ui_tokens.is_momark = true;
     paint(&mut app);
     app.set_preview_mode(PreviewMode::Preview);
     settle(&mut app);
@@ -149,7 +145,6 @@ fn momark_image_toolbar_opens_on_click_not_hover() {
 fn momark_emoji_picker_opens_inside_a_shortcode_and_replaces_it() {
     use winit::keyboard::{Key, NamedKey};
     let (mut app, dir) = source_doc("md-emoji-picker", "");
-    app.ui_tokens.is_momark = true;
     paint(&mut app);
     app.run(momark_editor::Command::Insert("你好 :smil:".into()));
     if let Some(doc) = app.editor.active_mut() {
@@ -199,7 +194,6 @@ fn momark_footnote_reference_opens_the_1x_footnote_tool() {
     let md_path = dir.join("fn.md");
     std::fs::write(&md_path, "正文[^1]。\n\n[^1]: 这是脚注内容。\n").unwrap();
     let mut app = app_with(&md_path, false);
-    app.ui_tokens.is_momark = true;
     paint(&mut app);
     app.set_preview_mode(PreviewMode::Preview);
     settle(&mut app);
@@ -231,7 +225,6 @@ fn momark_footnote_reference_opens_the_1x_footnote_tool() {
 #[test]
 fn momark_pasted_images_of_unsaved_drafts_go_to_the_global_folder() {
     let (mut app, dir) = source_doc("md-paste-untitled", "");
-    app.ui_tokens.is_momark = true;
     let folder = dir.join("global-images");
     let png = momark_editor::paste::encode_png(4, 4, &[200; 4 * 4 * 4]).unwrap();
     app.paste_image_into(&png, &folder);

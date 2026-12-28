@@ -190,9 +190,7 @@ impl App {
             return;
         }
         // 墨记 1.x：点脚注编号弹出脚注浮条（内容预览与「Go to」），不直接跳转。
-        if self.ui_tokens.is_momark
-            && let Some(id) = url.strip_prefix("#fn-")
-        {
+        if let Some(id) = url.strip_prefix("#fn-") {
             let text = self
                 .preview
                 .markdown

@@ -105,6 +105,13 @@ impl App {
                     .unwrap_or_default();
                 MenuLabel::plain(title)
             }
+            MenuCommand::ThemePreset { dark, index } => {
+                let title = crate::theme::registry::ThemeRegistry::builtins(dark)
+                    .get(index)
+                    .map(|t| t.meta.name.as_str())
+                    .unwrap_or_default();
+                MenuLabel::plain(title)
+            }
             MenuCommand::ThemeCustom(index) => {
                 let raw = self
                     .themes

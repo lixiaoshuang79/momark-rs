@@ -1221,7 +1221,6 @@ fn momark_tab_dragged_to_the_right_edge_opens_in_a_right_split() {
     std::fs::write(dir.join("a.md"), "# A\n").unwrap();
     std::fs::write(dir.join("b.md"), "# B\n").unwrap();
     let mut app = app_with(&dir, false);
-    app.ui_tokens.is_momark = true;
     app.open_path(&dir.join("a.md"));
     app.open_path(&dir.join("b.md"));
     paint(&mut app);
@@ -1251,7 +1250,6 @@ fn momark_tab_dragged_into_an_already_open_right_panel_opens_there() {
     std::fs::write(dir.join("b.md"), "# B\n").unwrap();
     std::fs::write(dir.join("c.md"), "# C\n").unwrap();
     let mut app = app_with(&dir, false);
-    app.ui_tokens.is_momark = true;
     app.open_path(&dir.join("a.md"));
     app.open_path(&dir.join("b.md"));
     app.state.recent_files = vec![dir.join("c.md")];
@@ -1311,7 +1309,6 @@ fn momark_right_doc_title_dragged_into_main_tabs_opens_there() {
     std::fs::write(dir.join("a.md"), "# A\n").unwrap();
     std::fs::write(dir.join("b.md"), "# B\n").unwrap();
     let mut app = app_with(&dir, false);
-    app.ui_tokens.is_momark = true;
     app.panels.sidebar.legacy_chrome = false;
     app.open_path(&dir.join("a.md"));
     app.open_path(&dir.join("b.md"));
@@ -1352,7 +1349,6 @@ fn momark_right_doc_title_click_without_drag_does_not_undock() {
     std::fs::write(dir.join("a.md"), "# A\n").unwrap();
     std::fs::write(dir.join("b.md"), "# B\n").unwrap();
     let mut app = app_with(&dir, false);
-    app.ui_tokens.is_momark = true;
     app.panels.sidebar.legacy_chrome = false;
     app.open_path(&dir.join("a.md"));
     app.open_path(&dir.join("b.md"));

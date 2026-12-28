@@ -61,9 +61,6 @@ impl NoticeAction {
 /// 状态栏消息（由 [`App::flash`] 设置）显示的时间（4 秒）。
 pub(in crate::app) const FLASH_DURATION: Duration = Duration::from_secs(4);
 
-/// 编辑区右上角提示条显示的时间（5 秒）。
-const NOTICE_DURATION: Duration = Duration::from_secs(5);
-
 /// 操作完成提示条显示的时间（2.2 秒）：简短明确，不长期遮挡右上角。
 const NOTICE_DONE_DURATION: Duration = Duration::from_millis(2200);
 
@@ -107,7 +104,7 @@ impl App {
         self.request_redraw();
     }
 
-    /// 在编辑区右上角显示一条 `kind` 种类的提示，显示时间为 [`NOTICE_DURATION`]（完成类提示为
+    /// 在编辑区右上角显示一条 `kind` 种类的提示，显示时间为 4 秒（完成类提示为
     /// [`NOTICE_DONE_DURATION`]），用于出错、冲突、未保存等需要用户注意的情况。
     ///
     /// 已有提示正在显示时（哪怕文案相同），先快速收起再重新滑出入场，让连续操作（如连按两次复制）
@@ -117,10 +114,8 @@ impl App {
         let replacing = self.notice.text.is_some() || self.notice.leaving.is_some();
         let entering = if replacing {
             NOTICE_REENTER
-        } else if self.ui_tokens.is_momark {
-            self.ui_tokens.motion.toast_in
         } else {
-            POPUP_IN
+            self.ui_tokens.motion.toast_in
         };
         self.notice.entering = self.clock(entering);
         self.notice.reentering = replacing;
@@ -128,11 +123,9 @@ impl App {
         self.notice.text = Some(message);
         let duration = if kind == NoticeKind::Done {
             NOTICE_DONE_DURATION
-        } else if self.ui_tokens.is_momark {
+        } else {
             // 1.x 的 `notice.notify` 默认 `time = 4000`。
             Duration::from_secs(4)
-        } else {
-            NOTICE_DURATION
         };
         self.notice.until = Some(Instant::now() + duration);
         self.notice.action = None;

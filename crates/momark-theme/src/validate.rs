@@ -165,23 +165,6 @@ pub fn installable_id(id: &str) -> bool {
     !id.starts_with("momark.") || matches!(id, "momark.han" | "momark.ash")
 }
 
-/// 判断主题 id 是否精确命中墨记招牌外观（浅色/深色）。
-///
-/// 内置预设主题（`momark.day`、`momark.ink` 等）如今与招牌外观共用同一个 `momark.` 产品
-/// 命名空间前缀，不能再按前缀判断「是不是墨记主题」——只有这两套 id 才是真正的墨记外观，
-/// 其余预设仍要走配色派生的通用路径。
-///
-/// 同时接受 `ThemeEntry` 的两套等价标识：配置文件里持久化的连字符 `id`（如
-/// `momark-light`，[`theme_index`] 按它查内置主题，迁移工具也写这个格式）和内部 `Theme`
-/// 模型用的带命名空间 `canonical_id`（如 `momark.light`，[`Theme::builtin`] 写入
-/// `meta.id`）——两者指向同一个主题条目，调用方按场景传哪种都认得出来。
-pub fn is_signature_id(id: &str) -> bool {
-    matches!(
-        id,
-        "momark.light" | "momark.dark" | "momark-light" | "momark-dark"
-    )
-}
-
 /// 读取并检查主题目录，返回通过检查的主题及诊断报告。
 #[cfg(not(target_arch = "wasm32"))]
 pub fn load_dir(path: &Path) -> (Option<Theme>, Diagnostics) {

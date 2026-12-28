@@ -610,6 +610,8 @@ impl App {
             UserEvent::OpenSettings => self.open_settings(),
             #[cfg(target_os = "macos")]
             UserEvent::DesktopMenuAction(action) => self.run_desktop_menu_action(action),
+            #[cfg(target_os = "macos")]
+            UserEvent::DesktopTheme { dark, index } => self.select_builtin_theme_now(dark, index),
             // 编号为所弹出菜单中的序号，按记录的菜单查找对应的命令。
             UserEvent::MenuCommand(tag) => {
                 let command = self.overlays.context_menu.as_ref().and_then(|menu| {
@@ -659,11 +661,7 @@ impl App {
             // 到期后原地淡出；淡出期间按钮不可点击。
             let (message, action) = self.clear_notice();
             let label = action.map(|a| a.label());
-            let out = if self.ui_tokens.is_momark {
-                self.ui_tokens.motion.toast_out
-            } else {
-                POPUP_OUT
-            };
+            let out = self.ui_tokens.motion.toast_out;
             self.notice.leaving = match (message, self.clock(out)) {
                 (Some(message), Some(clock)) => Some(NoticeGhost {
                     kind: self.notice.kind,

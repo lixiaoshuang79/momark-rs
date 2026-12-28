@@ -1132,14 +1132,12 @@ pub(super) fn draw_live_notice(
                 let u = (t - 0.45) / 0.55;
                 (1.0 - (1.0 - u).powi(2), (1.0 - u).powi(3))
             }
-        } else if app.ui_tokens.is_momark {
+        } else {
             // 1.x `mt-toast-in`：0.22s 标准缓动，从上方 8px、0.98 倍处淡入落下（见下方姿态）。
             (1.0, 0.0)
-        } else {
-            (1.0 - (1.0 - t).powi(2), (1.0 - t).powi(3))
         }
     });
-    if app.ui_tokens.is_momark && !app.notice.reentering {
+    if !app.notice.reentering {
         let pose =
             app.notice
                 .entering
@@ -1352,11 +1350,9 @@ pub(super) fn draw_deleted(
 pub(super) fn draw_notice_ghost(app: &App, frame: &mut Frame<'_>, ghost: &NoticeGhost) {
     let t = ghost.clock.linear();
     // 1.x `.mt-toast-out`：0.18s `ease` 淡出并上移 6px。
-    let (opacity, dy) = if app.ui_tokens.is_momark {
+    let (opacity, dy) = {
         let k = crate::theme::CubicBezier::EASE.sample(t);
         (1.0 - k, -6.0 * k)
-    } else {
-        (1.0 - t * t, 0.0)
     };
     // 进行中的提示不会到期，淡出的总是带种类图标的提示。
     frame.with_opacity(opacity, |frame| {
@@ -1387,75 +1383,5 @@ fn draw_notice(
     mark: Option<NoticeKind>,
     dy: f32,
 ) -> (Rect, Option<Rect>) {
-    if app.ui_tokens.is_momark {
-        return draw_notice_momark(app, frame, message, label, mark, dy);
-    }
-    let p = &app.palette;
-    let area = app.overlay_area();
-    let button_w = label.map_or(0.0, |label| {
-        frame.measure(FontKind::Ui, app.fonts.ui, label) + 16.0 + 8.0
-    });
-    // 左侧留给图标，文字右边留 16。
-    let pad = NOTICE_TEXT_X + 16.0;
-    let room = (area.w - 2.0 * NOTICE_MARGIN - 20.0 - pad - button_w).max(0.0);
-    let message = ellipsize(frame, message, app.fonts.ui, room);
-    let width = frame.measure(FontKind::Ui, app.fonts.ui, &message) + pad + button_w;
-    // 冲突卡片或已删除卡片打开时排在其下方。
-    let top = match (&app.hits.conflict_card, &app.hits.deleted_card) {
-        (Some((card, _)), _) | (_, Some((card, _))) => card.bottom(),
-        (None, None) => app.overlay_top(),
-    } + NOTICE_MARGIN;
-    let x = area.right() - NOTICE_MARGIN - width;
-    let rect = Rect::new(x, (top + dy).round(), width, 36.0);
-
-    // 浮层统一用白底卡片，只用图标的颜色区分提示的种类，不整块铺底色。
-    let size = app.fonts.ui;
-    let icon_cy = text_icon_center_y(app, rect, size, &message);
-    let basis = ui::text_basis(app.fonts.ui, app.metrics.ui);
-    let icon_slot = ui::custom((NOTICE_TEXT_X, rect.h), move |frame, slot, clip| {
-        let icon = (slot.x + NOTICE_ICON_X, icon_cy);
-        match mark {
-            None => icons::refresh_turned(frame, icon, icons::spin_turn(), p.text_muted, clip),
-            Some(NoticeKind::Info) => icons::info(frame, icon, p.accent, clip),
-            Some(NoticeKind::Done) => icons::done(frame, icon, p.git_added, clip),
-            Some(NoticeKind::Warning) => icons::warning(frame, icon, p.warning, clip),
-            Some(NoticeKind::Error) => icons::error(frame, icon, p.error, clip),
-        }
-    });
-    let mut tree = ui::hstack()
-        .w(rect.w)
-        .h(rect.h)
-        .items_center()
-        .bg(p.popup_bg)
-        .rounded(RADIUS_BAR)
-        .card_frame(p.card_frame())
-        .child(icon_slot)
-        .child(
-            ui::text(message.into_owned())
-                .text_size(size)
-                .color(p.text)
-                .flex_shrink(0.0),
-        );
-    if let Some(label) = label {
-        let mut button = ui::hstack()
-            .h(BUTTON_SMALL)
-            .px(8.0)
-            .mr(8.0)
-            .items_center()
-            .rounded(RADIUS_ROW)
-            .flex_shrink(0.0)
-            .hit(())
-            .child(
-                ui::text(label)
-                    .text_size(size)
-                    .color(p.accent)
-                    .flex_shrink(0.0),
-            );
-        if app.pointer.hover == Hover::NoticeButton {
-            button = button.bg(p.hover);
-        }
-        tree = tree.child(ui::spacer()).child(button);
-    }
-    let hits = ui::render(frame, basis, rect, tree);
-    (rect, hits.rect_of(&()))
+    draw_notice_momark(app, frame, message, label, mark, dy)
 }

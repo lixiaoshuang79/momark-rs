@@ -121,13 +121,23 @@ pub(super) fn shared_default_glyphs() -> momark_render::SharedGlyphs {
     })
 }
 
-/// 换成 Momark 原有主题（引擎默认排版：跟随应用字号、铺满的网格表格、档位宽度）。
-/// 墨记主题固定了 1.x 的排版；验证引擎本身排版行为的测试用它回到引擎默认。
+/// 把当前主题临时换成引擎默认排版（跟随应用字号、铺满的网格表格、档位宽度）。
+/// 所有内置主题现在都用墨记 1.x 排版；验证引擎本身排版行为的测试用它回到引擎默认。
 pub(crate) fn use_momark_typography(app: &mut App) {
-    app.config.light_theme = Some("momark.day".to_owned());
-    app.config.dark_theme = Some("momark.night".to_owned());
-    let choice = app.theme_choice;
-    app.apply_theme(choice);
+    let dark = app.palette.dark;
+    let mut theme = (*app.active_theme).clone();
+    let variant = if dark {
+        theme.dark.as_mut()
+    } else {
+        theme.light.as_mut()
+    }
+    .expect("active theme always has a matching variant");
+    variant.style = momark_theme::TypesetStyle::BUILTIN;
+    variant.colors = momark_theme::DocColors::default();
+    app.active_theme = std::sync::Arc::new(theme);
+    app.theme_rev = app.theme_rev.wrapping_add(1);
+    app.preview.markdown.memo = momark_typeset::Memo::default();
+    app.relayout();
 }
 
 /// 测试隔离：把插件、主题、最近文档等状态指到本进程专属的临时目录，不碰开发者本机真实的

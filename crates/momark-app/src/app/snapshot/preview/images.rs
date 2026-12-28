@@ -48,25 +48,27 @@ fn clicking_an_image_shows_its_source_above_it() {
     let path = dir.join("LIVE.md");
     std::fs::write(&path, "前\n\n![标志](logo.svg)\n\n后\n").unwrap();
     let mut app = app_with(&path, false);
-    // 这里测的是通用主题悬停出底部胶囊的旧路径；墨记主题下可编辑图片改成点击选中
-    // （见 `momark_image_toolbar_aligns_images_like_1x`），与本用例的悬停断言不是一回事。
-    app.ui_tokens.is_momark = false;
     paint(&mut app);
     app.set_preview_mode(PreviewMode::Preview);
     settle(&mut app);
-    // 直接点击图片打开灯箱预览；关闭后悬停点击底部「编辑源码」按钮，光标进入原文且原文显示在上方。
-    let shown = app.preview.markdown.full_text().unwrap();
-    let (x, top) = point_of(&app, shown.find('前').unwrap());
-    let (_, bottom) = point_of(&app, shown.chars().position(|c| c == '后').unwrap());
-    app.on_mouse_move(x + 20.0, (top + bottom) / 2.0 + 20.0);
-    app.on_mouse_down(MouseButton::Left);
-    app.on_mouse_up(MouseButton::Left);
+    let image = app.hits.markdown_images[0].rect;
+    let center = (image.x + image.w / 2.0, image.y + image.h / 2.0);
+
+    // 单击选中图片，双击打开灯箱预览。
+    super::click(&mut app, center);
+    paint(&mut app);
+    assert!(app.preview.markdown.diagram.is_none());
+    super::click(&mut app, center);
+    paint(&mut app);
     assert!(app.preview.markdown.diagram.is_some());
     app.close_diagram_view();
-
-    let image_hit = app.hits.markdown_images[0];
-    app.on_mouse_move(image_hit.rect.x + 12.0, image_hit.rect.y + 12.0);
     paint(&mut app);
+
+    // 点击图片选中后，在工具条里点「编辑源码」：光标进入原文且原文显示在上方。
+    app.pointer.last_click = None;
+    super::click(&mut app, center);
+    paint(&mut app);
+    let image_hit = app.hits.markdown_images[0];
     let edit_btn = image_hit
         .overlay_layout(app.preview.markdown.area)
         .unwrap()
@@ -82,8 +84,8 @@ fn clicking_an_image_shows_its_source_above_it() {
     settle(&mut app);
     let at = app.live_caret_source().unwrap();
     let text = doc_text(&app);
-    let image = text.find("![").unwrap();
-    assert!((image..=text.find("后").unwrap() - 2).contains(&at), "{at}");
+    let img = text.find("![").unwrap();
+    assert!((img..=text.find("后").unwrap() - 2).contains(&at), "{at}");
     let shown = app.preview.markdown.full_text().unwrap();
     assert!(shown.contains("![标志](logo.svg)\n"), "{shown:?}");
     let _ = std::fs::remove_dir_all(&dir);
@@ -289,18 +291,18 @@ fn sidebar_splitter_drags_both_ways_while_image_lightbox_is_open() {
     std::fs::write(&path, "前\n\n![标志](logo.svg)\n\n后\n").unwrap();
 
     let mut app = app_with(&path, false);
-    // 本用例测的是灯箱打开期间拖侧栏分隔条，与图片工具条的触发方式无关；
-    // 用通用主题让单击直接开灯箱，不走墨记的点击选中步骤。
-    app.ui_tokens.is_momark = false;
+    // 本用例测的是灯箱打开期间拖侧栏分隔条；墨记主题下双击图片打开灯箱。
     app.set_sidebar(true);
     app.panels.sidebar.width = 240.0;
     app.set_preview_mode(PreviewMode::Preview);
     settle(&mut app);
     paint(&mut app);
 
-    // 点击 Markdown 中的图片打开灯箱，此时 `view.area` 紧贴侧栏分隔条右缘。
+    // 双击 Markdown 中的图片打开灯箱，此时 `view.area` 紧贴侧栏分隔条右缘。
     let image_hit = app.hits.markdown_images[0];
-    super::click(&mut app, (image_hit.rect.x + 12.0, image_hit.rect.y + 12.0));
+    let center = (image_hit.rect.x + 12.0, image_hit.rect.y + 12.0);
+    super::click(&mut app, center);
+    super::click(&mut app, center);
     paint(&mut app);
     let view = app
         .preview

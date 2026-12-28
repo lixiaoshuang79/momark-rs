@@ -224,7 +224,7 @@ impl App {
     }
 
     fn emoji_token_at_caret(&self) -> Option<(DocumentId, std::ops::Range<usize>, String)> {
-        if !self.ui_tokens.is_momark || self.focus != Focus::Editor {
+        if self.focus != Focus::Editor {
             return None;
         }
         if !self.active_is_markdown() {

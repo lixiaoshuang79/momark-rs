@@ -14,6 +14,15 @@ use super::context_menu::{MenuButton, MenuCommand, MenuEntry, MenuTarget, menu_b
 use spec::DesktopEntry;
 
 impl App {
+    /// 主菜单「视图 → 主题」中一套内置主题的可用与勾选状态。
+    pub(crate) fn desktop_theme_state(&self, dark: bool, index: usize) -> DesktopMenuState {
+        let base = self.desktop_menu_state(Action::ThemeLight);
+        let checked = crate::theme::registry::ThemeRegistry::builtins(dark)
+            .get(index)
+            .is_some_and(|theme| self.active_theme.meta.id == theme.meta.id);
+        DesktopMenuState { checked, ..base }
+    }
+
     pub(crate) fn desktop_menu_state(&self, action: Action) -> DesktopMenuState {
         use Action::*;
 
@@ -222,6 +231,35 @@ impl App {
                     if !children.is_empty() {
                         items.push(MenuEntry::Submenu(title.to_owned(), children));
                     }
+                }
+                DesktopEntry::Themes(title) => {
+                    let mut children = Vec::new();
+                    for action in [Action::ThemeAuto, Action::ThemeLight, Action::ThemeDark] {
+                        let state = self.desktop_menu_state(action);
+                        if !state.hidden {
+                            children.push(MenuEntry::Item(
+                                MenuCommand::DesktopAction(action),
+                                state.enabled,
+                            ));
+                        }
+                    }
+                    children.push(MenuEntry::Separator);
+                    for dark in [false, true] {
+                        if dark {
+                            children.push(MenuEntry::Separator);
+                        }
+                        for index in 0..crate::theme::registry::ThemeRegistry::builtins(dark).len()
+                        {
+                            let state = self.desktop_theme_state(dark, index);
+                            if !state.hidden {
+                                children.push(MenuEntry::Item(
+                                    MenuCommand::ThemePreset { dark, index },
+                                    state.enabled,
+                                ));
+                            }
+                        }
+                    }
+                    items.push(MenuEntry::Submenu(title.to_owned(), children));
                 }
                 DesktopEntry::Link(label, url) => {
                     items.push(MenuEntry::Item(MenuCommand::OpenLink(label, url), true));

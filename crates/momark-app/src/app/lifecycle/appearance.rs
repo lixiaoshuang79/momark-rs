@@ -87,9 +87,9 @@ impl App {
         } else {
             terminal
         };
-        // 墨记主题沿用 1.x 的字体栈（tokens.css）：界面与正文 Anthropic Sans，标题 Anthropic Serif，
+        // 所有主题沿用 1.x 的字体栈（tokens.css）：界面与正文 Anthropic Sans，标题 Anthropic Serif，
         // 中文分别回退苹方与宋体。系统里没有这些字体时渲染层自动退回内置候选。
-        let momark = momark_theme::is_signature_id(&theme.meta.id);
+        // 自定义主题自己声明了字体时仍以它为准（下面走 `themed` 分支）。
         let named = |names: &[&str]| -> Vec<FontSpec> {
             names
                 .iter()
@@ -114,12 +114,12 @@ impl App {
                 configured_fonts(&self.config.markdown_body_font),
                 Vec::new(),
             )
-        } else if momark && fonts.body.is_empty() {
+        } else if fonts.body.is_empty() {
             (sans(), named(&["PingFang SC"]))
         } else {
             (themed(&fonts.body, false), themed(&fonts.body_cjk, false))
         };
-        let (heading, heading_cjk) = if momark && fonts.heading.is_empty() {
+        let (heading, heading_cjk) = if fonts.heading.is_empty() {
             (serif(), named(&["Songti SC"]))
         } else {
             (
@@ -127,12 +127,10 @@ impl App {
                 themed(&fonts.heading_cjk, false),
             )
         };
-        let ui = if momark {
+        let ui = {
             let mut ui = sans();
             ui.extend(named(&["PingFang SC"]));
             ui
-        } else {
-            Vec::new()
         };
         [
             editor,
@@ -149,7 +147,7 @@ impl App {
 
     /// 标题字体的光学字号：墨记主题按一级标题实际字号（1.x 由浏览器按字号自动取值）。
     pub(in crate::app) fn heading_optical_size(&self) -> Option<f32> {
-        momark_theme::is_signature_id(&self.active_theme.meta.id).then(|| {
+        Some({
             let h1 = self.theme_variant().style.headings[0].scale;
             (self.markdown_base_size() * h1).round()
         })
@@ -327,7 +325,7 @@ impl App {
         };
         if self.palette.dark != dark || self.active_theme.as_ref() != chosen.as_ref() {
             self.palette = Palette(variant.palette);
-            self.ui_tokens = UiTokens::for_theme(&chosen.meta.id, &self.palette);
+            self.ui_tokens = UiTokens::for_palette(&self.palette);
             self.active_theme = chosen;
             self.theme_rev = self.theme_rev.wrapping_add(1);
             self.preview.markdown.memo = momark_typeset::Memo::default();

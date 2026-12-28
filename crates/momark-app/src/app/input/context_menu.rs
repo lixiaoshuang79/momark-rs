@@ -278,6 +278,8 @@ pub enum MenuCommand {
     ThemeBuiltin(usize),
     /// 设置外观页中「浅色/深色主题」菜单的一项自定义主题。
     ThemeCustom(usize),
+    /// 主菜单「视图 → 主题」中的一套内置主题（`dark` 为槽位极性，`index` 为内置列表下标）。
+    ThemePreset { dark: bool, index: usize },
     /// 设置外观页中「正文字体」菜单的「自动（跟随主题）」。
     BodyFontDefault,
     /// 设置外观页中「正文字体」菜单的一项，参数为 [`momark_render::installed_fonts`] 中的序号。
@@ -667,6 +669,7 @@ impl MenuCommand {
             MenuCommand::RemoveTheme => t!("settings-theme-remove"),
             MenuCommand::ThemeBuiltin(_)
             | MenuCommand::ThemeCustom(_)
+            | MenuCommand::ThemePreset { .. }
             | MenuCommand::ExportPreset(_) => "",
             MenuCommand::BodyFontDefault
             | MenuCommand::CodeFontDefault

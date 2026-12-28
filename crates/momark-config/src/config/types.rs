@@ -351,9 +351,9 @@ impl UpdateChannel {
         }
     }
 
-    /// 按当前应用版本号推断默认更新通道（带预发布后缀 `-` 时为 [`Self::Beta`]）。
+    /// 按当前应用版本号推断默认更新通道（带预发布后缀 `-` 或 ` Alpha` 时为 [`Self::Beta`]）。
     pub fn for_version(version: &str) -> Self {
-        if version.contains('-') {
+        if version.contains('-') || version.contains(' ') {
             Self::Beta
         } else {
             Self::Stable

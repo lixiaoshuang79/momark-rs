@@ -8,7 +8,10 @@ fn flatten_actions(entries: Vec<DesktopEntry>) -> Vec<Action> {
         match entry {
             DesktopEntry::Command(a) => actions.push(a),
             DesktopEntry::Group(_, group) => actions.extend_from_slice(group),
-            DesktopEntry::Divider | DesktopEntry::ToggleFullscreen | DesktopEntry::Link(_, _) => {}
+            DesktopEntry::Themes(_)
+            | DesktopEntry::Divider
+            | DesktopEntry::ToggleFullscreen
+            | DesktopEntry::Link(_, _) => {}
         }
     }
     actions

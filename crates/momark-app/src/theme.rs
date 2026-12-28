@@ -48,12 +48,38 @@ impl Palette {
         use std::collections::hash_map::DefaultHasher;
         use std::hash::{Hash, Hasher};
         let mut h = DefaultHasher::new();
-        for c in [self.search_match, self.search_current] {
+        for c in [
+            self.search_match,
+            self.search_current,
+            self.search_line_color(),
+            self.search_keyword_color(),
+            self.search_ink(),
+        ] {
             for ch in [c.r, c.g, c.b, c.a] {
                 ch.to_bits().hash(&mut h);
             }
         }
         h.finish()
+    }
+
+    /// 当前匹配所在行的整行底色：当前匹配色按较低比例叠在编辑区底色上，横向铺满正文一栏。
+    pub fn search_line_color(&self) -> Color {
+        let t = if self.dark { 0.22 } else { 0.16 };
+        self.search_current.mix(self.editor_bg, t)
+    }
+
+    /// 当前匹配关键词的底色：比其余匹配更浓，持续标明当前定位的关键词。
+    pub fn search_keyword_color(&self) -> Color {
+        self.search_current.over(self.editor_bg)
+    }
+
+    /// 当前匹配关键词的文字颜色：比正文更深（浅色主题压成墨蓝，深色主题提亮），压在底色上清晰可读。
+    pub fn search_ink(&self) -> Color {
+        if self.dark {
+            self.text.mix(Color::hex(0xFFFFFF), 0.3)
+        } else {
+            self.accent.mix(Color::hex(0x000000), 0.58)
+        }
     }
 
     /// 根据是否为当前聚焦匹配项，返回查找高亮装饰应使用的背景色。

@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use crate::{Palette, Rgba, ThemeEntry, is_signature_id};
+use crate::{Palette, Rgba, ThemeEntry};
 
 /// 主题面向的系统外观。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
@@ -536,19 +536,10 @@ impl Theme {
     /// 将既有内置配色放入主题模型。
     pub fn builtin(entry: &ThemeEntry) -> Self {
         let dark = entry.palette.dark;
-        let momark = is_signature_id(entry.canonical_id);
         let variant = ThemeVariant {
             palette: *entry.palette,
-            colors: if momark {
-                DocColors::momark(dark)
-            } else {
-                DocColors::default()
-            },
-            style: if momark {
-                TypesetStyle::MOMARK
-            } else {
-                TypesetStyle::BUILTIN
-            },
+            colors: DocColors::momark(dark),
+            style: TypesetStyle::MOMARK,
         };
         let (light, night) = if dark {
             (None, Some(variant))

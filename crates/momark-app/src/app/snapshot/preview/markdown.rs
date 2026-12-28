@@ -1163,3 +1163,212 @@ fn stalled_image_draw_is_retried_and_reload_resets_pending_draws() {
     };
     assert_eq!(drawing, &[(90, 50)]);
 }
+
+/// 和 `live_doc` 一样打开文档，但关掉测试夹具默认的旧版兼容外壳（`legacy_chrome`），
+/// 按正式墨记窗口的写作界面布局绘制，避免新用例截到旧版 Plinth 式外壳。
+fn live_doc_momark(name: &str, text: &str) -> (App, PathBuf) {
+    let (mut app, dir) = live_doc(name, text);
+    app.panels.sidebar.legacy_chrome = false;
+    app.restore_panel_width();
+    app.restore_sidebar_for_window();
+    settle(&mut app);
+    (app, dir)
+}
+
+fn pixel_argb(color: Color) -> u32 {
+    let ch = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u32;
+    0xff00_0000 | (ch(color.r) << 16) | (ch(color.g) << 8) | ch(color.b)
+}
+
+fn frame_color_count(app: &App, color: Color) -> usize {
+    let expected = pixel_argb(color);
+    app.frame
+        .renderer
+        .as_ref()
+        .unwrap()
+        .image()
+        .unwrap()
+        .pixels
+        .iter()
+        .filter(|&&pixel| pixel == expected)
+        .count()
+}
+
+/// 整页可编辑预览里查找：当前匹配所在行铺整行底色，关键词底色更浓、文字加深；点「下一个」能滚到屏幕外的匹配。
+#[test]
+fn search_focus_bands_the_line_and_deepens_the_keyword_across_the_document() {
+    let mut text = String::from("# 查找测试\n\n第一个目标词就在开头附近。\n\n");
+    for i in 0..40 {
+        text.push_str(&format!(
+            "填充段落 {i}：这里是一些普通内容，用来把后面的匹配推到屏幕之外。\n\n"
+        ));
+    }
+    text.push_str("第二个**目标词**在屏幕之外，点了定位应该滚动到这里。\n\n结尾段落。\n");
+    let (mut app, dir) = live_doc_momark("md-search-focus", &text);
+    let colors = (
+        app.palette.search_keyword_color(),
+        app.palette.search_line_color(),
+        app.palette.search_ink(),
+    );
+    app.open_search(false);
+    app.bars.find.input.set_text("目标词");
+    app.bars.search.set_query("目标词");
+    app.search_changed();
+    settle(&mut app);
+    assert_eq!(app.bars.search.matches().len(), 2);
+    let first = app.editor.active().unwrap().selection;
+    assert!(first.anchor <= 20, "首次查找停在最前面的匹配: {first:?}");
+
+    // 点「下一个」：跳到屏幕外的第二个匹配并把预览滚过去。
+    app.find_next(false);
+    settle(&mut app);
+    let selection = app.editor.active().unwrap().selection;
+    assert!(selection.anchor > first.anchor);
+    let md = &app.preview.markdown;
+    let scroll = md.scroll();
+    assert!(scroll > 0.0, "应滚动到屏幕外的匹配");
+    let area = md.area;
+    let bar = app.layout.search;
+    let laid = md.session.layout.as_ref().unwrap();
+    let rope = app.editor.active().unwrap().text().rope().unwrap();
+    let byte = rope.char_to_byte(selection.from().min(rope.len_chars()));
+    let y = laid.content_y(laid.source_top(byte).expect("匹配位置已排版"));
+    let covered = (bar.bottom() - area.y).clamp(0.0, area.h);
+    assert!(
+        y >= scroll + covered + 8.0 && y + 24.0 <= scroll + area.h - 16.0,
+        "匹配应完整落在查找条下方的视口里: y={y} scroll={scroll} covered={covered} area_h={}",
+        area.h
+    );
+
+    // 整行底色、关键词底色与加深的关键词文字都画出来了。
+    let (keyword, line, ink) = colors;
+    assert!(
+        frame_color_count(&app, line) > 5_000,
+        "整行底色应铺满正文一栏"
+    );
+    assert!(
+        frame_color_count(&app, keyword) > 200,
+        "关键词应有更浓的底色"
+    );
+    assert!(frame_color_count(&app, ink) > 50, "关键词文字应加深显示");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 代码块里的关键词：行底色要盖过代码块自身底色，关键词底色与加深文字同样画出来。
+#[test]
+fn search_focus_bands_and_deepens_keywords_inside_code_blocks() {
+    let mut text = String::from("# 查找测试\n\n");
+    for i in 0..30 {
+        text.push_str(&format!("填充段落 {i}：这里是一些普通内容。\n\n"));
+    }
+    text.push_str("```rust\nfn main() {\n    let 目标词 = 1;\n}\n```\n\n结尾段落。\n");
+    let (mut app, dir) = live_doc_momark("md-search-code", &text);
+    let (keyword, line, ink) = (
+        app.palette.search_keyword_color(),
+        app.palette.search_line_color(),
+        app.palette.search_ink(),
+    );
+    app.open_search(false);
+    app.bars.find.input.set_text("目标词");
+    app.bars.search.set_query("目标词");
+    app.search_changed();
+    settle(&mut app);
+    assert!(
+        app.preview.markdown.scroll() > 0.0,
+        "应滚动到代码块里的匹配"
+    );
+    assert!(
+        frame_color_count(&app, line) > 3_000,
+        "代码块里也应铺出整行底色"
+    );
+    assert!(
+        frame_color_count(&app, keyword) > 100,
+        "代码块里的关键词应有更浓的底色"
+    );
+    assert!(
+        frame_color_count(&app, ink) > 30,
+        "代码块里的关键词文字应加深"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 关键词在 mermaid 图里：点定位滚到图所在位置（整张图居中），图中对应标签铺关键词底色并加深文字。
+#[test]
+fn search_focus_locates_and_highlights_text_inside_mermaid_diagrams() {
+    let mut text = String::from("# 查找测试\n\n");
+    for i in 0..40 {
+        text.push_str(&format!(
+            "填充段落 {i}：这里是一些普通内容，用来把后面的图推到屏幕之外。\n\n"
+        ));
+    }
+    text.push_str("```mermaid\nflowchart TD\n    A[学生提问] --> B[视频答疑]\n```\n\n结尾段落。\n");
+    let (mut app, dir) = live_doc_momark("md-search-mermaid", &text);
+    let (keyword, ink) = (app.palette.search_keyword_color(), app.palette.search_ink());
+    app.open_search(false);
+    app.bars.find.input.set_text("视频答疑");
+    app.bars.search.set_query("视频答疑");
+    app.search_changed();
+    settle(&mut app);
+
+    let md = &app.preview.markdown;
+    let laid = md.session.layout.as_ref().unwrap();
+    let block = (0..laid.block_count())
+        .find(|&i| {
+            laid.block_at(i).is_some_and(|b| {
+                b.items()
+                    .iter()
+                    .any(|item| matches!(item, momark_typeset::Item::Code { diagram: true, .. }))
+            })
+        })
+        .expect("文档里有 mermaid 图");
+    let top = laid.top(block);
+    let height = laid.block_at(block).unwrap().height;
+    let scroll = md.scroll();
+    assert!(
+        top >= scroll && top + height <= scroll + md.area.h,
+        "图应完整滚入视口: top={top} height={height} scroll={scroll} area_h={}",
+        md.area.h
+    );
+    assert!(
+        ((top + height * 0.5) - (scroll + md.area.h * 0.5)).abs() < 12.0,
+        "图应大致居中: top={top} height={height} scroll={scroll} area_h={}",
+        md.area.h
+    );
+    assert!(
+        frame_color_count(&app, keyword) > 100,
+        "图中命中的标签应有关键词底色"
+    );
+    assert!(
+        frame_color_count(&app, ink) > 30,
+        "图中命中的标签文字应加深"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 分栏右侧的只读渲染预览里查找 mermaid 文字：同样滚到图并把命中的标签高亮出来。
+#[test]
+fn search_focus_locates_mermaid_text_in_the_rendered_preview() {
+    let mut text = String::from("# 查找测试\n\n");
+    for i in 0..30 {
+        text.push_str(&format!("填充段落 {i}：这里是一些普通内容。\n\n"));
+    }
+    text.push_str("```mermaid\nflowchart TD\n    A[学生提问] --> B[视频答疑]\n```\n\n结尾段落。\n");
+    let (mut app, dir) = live_doc_momark("md-search-mermaid-preview", &text);
+    app.set_preview_mode(PreviewMode::Split);
+    settle(&mut app);
+    let area = app.preview.markdown.area;
+    super::click(&mut app, (area.x + 5.0, area.bottom() - 5.0));
+    assert!(app.markdown_focused());
+    let keyword = app.palette.search_keyword_color();
+    app.open_search(false);
+    app.bars.find.input.set_text("视频答疑");
+    app.bars.search.set_query("视频答疑");
+    app.search_changed();
+    settle(&mut app);
+    assert!(app.preview.markdown.scroll() > 0.0, "应滚动到图的位置");
+    assert!(
+        frame_color_count(&app, keyword) > 100,
+        "图中命中的标签应有关键词底色"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

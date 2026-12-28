@@ -393,11 +393,7 @@ impl App {
         // 同一套做法，见 `view/preview/markdown/toolbar.rs::draw_selection_toolbar`），不借道
         // `ime.cursor`——那只在光标折叠（没有选区）时才会被绘制填充，而标注恰好总是在有选区时
         // 触发，借用它会让锚点恒为空、每次都误退化成打开右栏。
-        let anchor = self
-            .ui_tokens
-            .is_momark
-            .then(|| self.annotation_anchor_rect(end))
-            .flatten();
+        let anchor = self.annotation_anchor_rect(end);
         // 1.x `findAtSnapshot`：选区完全落在某条已有标注内时进入「标注 · 编辑」态。
         let mut fx = CardFx {
             opened: Some(std::time::Instant::now()),

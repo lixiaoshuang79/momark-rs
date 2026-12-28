@@ -55,6 +55,29 @@ impl App {
         self.apply_selected_theme_id(dark, theme.meta.id.clone(), theme.meta.name.clone());
     }
 
+    /// 从主菜单选一套内置主题：立即切到该主题对应的明暗外观，并写回配置。
+    pub(crate) fn select_builtin_theme_now(&mut self, dark: bool, index: usize) {
+        let Some(theme) = ThemeRegistry::builtins(dark).get(index) else {
+            return;
+        };
+        self.clear_theme_preview();
+        let id = theme.meta.id.clone();
+        if dark {
+            self.config.dark_theme = Some(id);
+        } else {
+            self.config.light_theme = Some(id);
+        }
+        let choice = if dark {
+            ThemeChoice::Dark
+        } else {
+            ThemeChoice::Light
+        };
+        self.config.theme = Some(choice);
+        self.apply_theme(choice);
+        self.save_config();
+        self.request_redraw();
+    }
+
     /// 选择自定义主题（`dark` 为槽位极性，`custom_index` 指向 `ThemeRegistry::custom`）。
     pub(crate) fn select_custom_theme(&mut self, dark: bool, custom_index: usize) {
         let Some(theme) = self.themes.custom_by_index(custom_index) else {

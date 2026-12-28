@@ -17,6 +17,8 @@ pub(crate) struct DesktopMenuState {
 pub(crate) enum DesktopEntry {
     Command(Action),
     Group(&'static str, &'static [Action]),
+    /// 主题子菜单：跟随系统 / 浅色 / 深色 + 全部内置主题。
+    Themes(&'static str),
     Link(&'static str, &'static str),
     ToggleFullscreen,
     Divider,
@@ -211,7 +213,7 @@ pub(crate) fn format_entries() -> Vec<DesktopEntry> {
 
 pub(crate) fn view_entries(include_window_items: bool) -> Vec<DesktopEntry> {
     use Action::*;
-    use DesktopEntry::{Divider, Group, ToggleFullscreen};
+    use DesktopEntry::{Divider, Group, Themes, ToggleFullscreen};
 
     let mut items = vec![
         MarkdownSourceMode.into(),
@@ -236,7 +238,7 @@ pub(crate) fn view_entries(include_window_items: bool) -> Vec<DesktopEntry> {
         #[cfg(feature = "experimental-modules")]
         ToggleAttribution.into(),
         Divider,
-        Group(t!("menu-theme-group"), &[ThemeAuto, ThemeLight, ThemeDark]),
+        Themes(t!("menu-theme-group")),
         ZoomIn.into(),
         ZoomOut.into(),
         ResetZoom.into(),

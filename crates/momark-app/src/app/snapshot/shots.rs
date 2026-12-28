@@ -548,7 +548,6 @@ fn snapshot_momark_palette() {
 
     for (tag, dark) in [("light", false), ("dark", true)] {
         let mut app = app_with(&dir, dark);
-        app.ui_tokens.is_momark = true;
         app.open_path(&dir.join("main.py"));
         app.open_palette();
         app.picker_refresh();
@@ -576,7 +575,6 @@ fn snapshot_momark_quick_insert() {
         let note = dir.join("note.md");
         std::fs::write(&note, "# 快速插入\n\n").unwrap();
         let mut app = app_with(&note, dark);
-        app.ui_tokens.is_momark = true;
         app.set_sidebar(false);
         app.panels.sidebar.motion = None;
         app.relayout();
@@ -619,7 +617,6 @@ fn snapshot_momark_image_toolbar() {
         let note = dir.join("img.md");
         std::fs::write(&note, "# 图片\n\n正文段落。\n\n<img src=\"a.png\" alt=\"示意\" data-align=\"center\" />\n\n后文。\n").unwrap();
         let mut app = app_with(&note, dark);
-        app.ui_tokens.is_momark = true;
         app.set_sidebar(false);
         app.panels.sidebar.motion = None;
         paint(&mut app);
@@ -642,7 +639,6 @@ fn snapshot_momark_emoji_picker() {
         let note = dir.join("e.md");
         std::fs::write(&note, "# 表情\n\n").unwrap();
         let mut app = app_with(&note, dark);
-        app.ui_tokens.is_momark = true;
         app.set_sidebar(false);
         app.panels.sidebar.motion = None;
         paint(&mut app);

@@ -13,7 +13,7 @@
 use std::ops::Range;
 
 use momark_annotations::AnnotationSnapshot;
-use momark_markdown::{Block, Inline};
+use momark_markdown::{Block, Inline, Run, Style};
 
 use super::panel::kind_label;
 
@@ -26,14 +26,28 @@ pub(crate) struct HistorySnippet {
     pub(crate) kind: String,
 }
 
+/// 纯文字的行内结构：补一条覆盖全文的默认样式段，否则绘制端按 `runs` 遍历时什么也画不出来。
+fn plain_inline(text: String) -> Inline {
+    let runs = if text.is_empty() {
+        Vec::new()
+    } else {
+        vec![Run {
+            end: text.len(),
+            style: Style::default(),
+        }]
+    };
+    Inline {
+        text,
+        runs,
+        ..Inline::default()
+    }
+}
+
 impl HistorySnippet {
     /// 没有完整快照时的兜底（如找不到标注原点、只剩锚点里存的引文）：按纯文本显示，不加高亮。
     pub(crate) fn plain(text: String) -> Self {
         Self {
-            inline: Inline {
-                text,
-                ..Inline::default()
-            },
+            inline: plain_inline(text),
             mark: None,
             kind: String::new(),
         }
@@ -43,10 +57,8 @@ impl HistorySnippet {
 /// 把一份标注快照渲染成可绘制的片段。
 pub(crate) fn render(snapshot: &AnnotationSnapshot) -> HistorySnippet {
     let parsed = momark_markdown::parse(&snapshot.markdown);
-    let inline = first_inline(&parsed.blocks, snapshot.cell).unwrap_or_else(|| Inline {
-        text: snapshot.plain.clone(),
-        ..Inline::default()
-    });
+    let inline = first_inline(&parsed.blocks, snapshot.cell)
+        .unwrap_or_else(|| plain_inline(snapshot.plain.clone()));
     let mark = locate_mark(&inline, snapshot);
     HistorySnippet {
         inline,
@@ -94,18 +106,8 @@ fn first_inline(
                 }
                 return Some(summary.clone());
             }
-            Block::Code { text, .. } => {
-                return Some(Inline {
-                    text: text.clone(),
-                    ..Inline::default()
-                });
-            }
-            Block::Math(src, _) => {
-                return Some(Inline {
-                    text: src.clone(),
-                    ..Inline::default()
-                });
-            }
+            Block::Code { text, .. } => return Some(plain_inline(text.clone())),
+            Block::Math(src, _) => return Some(plain_inline(src.clone())),
             Block::Rule(_) => continue,
         }
     }

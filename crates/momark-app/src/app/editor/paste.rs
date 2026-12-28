@@ -371,15 +371,11 @@ impl App {
         }
         let dir = match self.markdown_dir() {
             Some(Some(dir)) => dir,
-            Some(None) if self.ui_tokens.is_momark => {
+            Some(None) => {
                 // 墨记 1.x：未保存的文档把图片存进全局图片目录，插入绝对路径。
                 if let Some(folder) = self.untitled_images_dir() {
                     self.paste_image_into(png, &folder);
                 }
-                return;
-            }
-            Some(None) => {
-                self.flash(t!("editor-paste-image-save-first"));
                 return;
             }
             None => {

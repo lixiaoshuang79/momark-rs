@@ -256,9 +256,9 @@ pub(crate) fn resolve(m: Manifest) -> Result<(Theme, Vec<Font>)> {
     }
     semver::Version::parse(&m.version).map_err(|e| invalid("version", &e.to_string()))?;
     let t = m.typography;
-    let defaults = TypesetStyle::BUILTIN;
+    let defaults = TypesetStyle::MOMARK;
     let style = TypesetStyle {
-        font_size: bounded(t.font_size, "typography.font_size", 12.0..=28.0)?.or(Some(16.0)),
+        font_size: bounded(t.font_size, "typography.font_size", 12.0..=28.0)?.or(defaults.font_size),
         line_height: bounded(t.line_height, "typography.line_height", 1.1..=2.4)?
             .unwrap_or(defaults.line_height),
         letter_spacing: bounded(t.letter_spacing, "typography.letter_spacing", -0.05..=0.25)?
@@ -266,7 +266,7 @@ pub(crate) fn resolve(m: Manifest) -> Result<(Theme, Vec<Font>)> {
         paragraph_gap: bounded(t.paragraph_gap, "typography.paragraph_gap", 0.3..=2.5)?
             .unwrap_or(defaults.paragraph_gap),
         content_width: bounded(t.content_width, "typography.content_width", 480..=1600)?
-            .or(Some(720)),
+            .or(defaults.content_width),
         ..defaults
     };
     let merge_latin = |latin, generic, field_latin, field_generic| -> Result<Vec<String>> {
@@ -593,7 +593,7 @@ impl Variant {
         if let Some(ansi) = &self.ansi {
             palette.ansi = list(ansi, "ansi")?;
         }
-        let mut colors = DocColors::default();
+        let mut colors = DocColors::momark(dark);
         let parse = |value: &str, field: &str| semantic(value, field, &tokens, palette.border);
         apply_elements(shared, false, &mut style, &mut colors, parse)?;
         apply_elements(&self.elements, true, &mut style, &mut colors, parse)?;

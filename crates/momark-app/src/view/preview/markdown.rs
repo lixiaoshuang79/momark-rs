@@ -253,6 +253,21 @@ fn draw_content(app: &mut App, frame: &mut Frame<'_>, area: Rect) {
             && md.find_doc.is_some()
             && search_bar.document() == md.find_doc.as_ref().map(|d| d.id))
         .then(|| (search_bar, search_bar.current_match()));
+        // 可编辑的整页预览：查找对象是原文，把当前匹配换算成原文里的字节范围供高亮与滚动使用。
+        let live_search = (app.layout.search.h > 0.0
+            && md.find_doc.is_none()
+            && app.markdown_live()
+            && search_bar.document() == app.editor.active().map(|d| d.id))
+        .then(|| {
+            let (a, b) = search_bar.current_match()?;
+            let rope = app.editor.active()?.text().rope()?;
+            let len = rope.len_chars();
+            Some((
+                search_bar,
+                (rope.char_to_byte(a.min(len)), rope.char_to_byte(b.min(len))),
+            ))
+        })
+        .flatten();
         let ctx = items::BlockDrawCtx {
             palette: p,
             annotations: app.annotations.annotation_paint(std::time::Instant::now()),
@@ -263,6 +278,7 @@ fn draw_content(app: &mut App, frame: &mut Frame<'_>, area: Rect) {
             motion: motion.as_ref(),
             drag_paint: drag_paint.as_ref(),
             search,
+            live_search,
             selection,
             live_selection,
             selection_color,
@@ -272,7 +288,6 @@ fn draw_content(app: &mut App, frame: &mut Frame<'_>, area: Rect) {
             live,
             can_pick_code_lang,
             code_lang_badge: app.theme_variant().style.code_lang_badge,
-            momark: app.ui_tokens.is_momark,
             label_size,
             key_width: key.width,
             left,

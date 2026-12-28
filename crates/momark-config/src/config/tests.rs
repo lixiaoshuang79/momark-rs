@@ -776,6 +776,10 @@ fn update_channel_defaults_by_version_validates_and_round_trips() {
         default_cfg.effective_update_channel("0.1.0-beta.1"),
         UpdateChannel::Beta
     );
+    assert_eq!(
+        default_cfg.effective_update_channel("2.0.1 Alpha"),
+        UpdateChannel::Beta
+    );
 
     for channel in UpdateChannel::ALL {
         let json = format!(r#"{{"update":{{"channel":"{}"}}}}"#, channel.name());

@@ -4,7 +4,7 @@ use momark_i18n::t;
 use momark_render::{FontKind, Frame, Rect};
 
 use super::{
-    App, Hover, RADIUS_ROW, TOOLTIP_DELAY, TOOLTIP_MAX_WIDTH, draw_card, ui_text_small, workspace,
+    App, Hover, TOOLTIP_DELAY, TOOLTIP_MAX_WIDTH, ui_text_small, workspace,
 };
 use crate::app::animation::LinkTooltip;
 use crate::keymap::Action;
@@ -373,24 +373,20 @@ fn draw_tip_card(
         )
     };
     let tokens = app.ui_tokens;
-    if tokens.is_momark {
-        // 同 1.x 的 `.mu-tooltip`：圆角 5、`surface-2` 底、1px 细边，`0 4px 8px` 的线色投影。
-        let shadow = crate::theme::ShadowSpec {
-            blur: 8.0,
-            offset_y: 4.0,
-            color: tokens.colors.line,
-            ring: tokens.colors.line,
-        };
-        super::primitives::draw_card_with_shadow(
-            frame,
-            rect,
-            tokens.radii.tooltip,
-            tokens.colors.surface_2,
-            shadow,
-        );
-    } else {
-        draw_card(frame, p, rect, RADIUS_ROW, p.popup_bg);
-    }
+    // 同 1.x 的 `.mu-tooltip`：圆角 5、`surface-2` 底、1px 细边，`0 4px 8px` 的线色投影。
+    let shadow = crate::theme::ShadowSpec {
+        blur: 8.0,
+        offset_y: 4.0,
+        color: tokens.colors.line,
+        ring: tokens.colors.line,
+    };
+    super::primitives::draw_card_with_shadow(
+        frame,
+        rect,
+        tokens.radii.tooltip,
+        tokens.colors.surface_2,
+        shadow,
+    );
     for (i, &(line, body)) in lines.iter().enumerate() {
         let row = Rect::new(rect.x, rect.y + 4.0 + LINE * i as f32, rect.w, LINE);
         let color = if body { p.text } else { p.text_dim };

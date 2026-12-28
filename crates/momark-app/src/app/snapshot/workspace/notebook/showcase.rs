@@ -438,7 +438,6 @@ fn shoot_native_review() {
     let mut app = showcase_app(false, momark_i18n::Locale::ZhCn);
     assert!(app.writing_workspace());
     assert_eq!(app.active_theme.meta.id, "momark.light");
-    assert!(app.ui_tokens.is_momark);
     app.apply_fonts().unwrap();
     app.annotations.use_store_dir(&base.join("store"));
     app.open_path(&dir);

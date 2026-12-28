@@ -297,7 +297,6 @@ impl App {
         let shown = self.card_fx(card).shown;
         if shown != open {
             let palette = card == Card::Picker
-                && self.ui_tokens.is_momark
                 && (self.momark_palette_card() || (!open && self.motion.palette_card));
             let duration = if palette {
                 PALETTE_FADE

@@ -546,5 +546,6 @@ impl Laid {
         self.spans(i..i + 1)
             .find(|(_, start, _, _, _, span, _, _)| offset < start + span.advances.len())
             .map(|(top, _, _, baseline, size, ..)| self.pad + line_box(top + baseline, size).0)
+            .or(Some(self.pad + self.tops[i]))
     }
 }

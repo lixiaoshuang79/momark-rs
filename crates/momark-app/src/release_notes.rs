@@ -97,13 +97,13 @@ fn releases(text: &str) -> Option<Vec<(&str, &str)>> {
 
 /// 返回版本标题行 `line`（`## 版本号 · 日期`）中的版本号；不是版本标题时返回 `None`。
 ///
-/// 版本号只含 ASCII 字母、数字、`.`、`-` 和 `+`，且以数字开头。
+/// 版本号只含 ASCII 字母、数字、`.`、`-`、`+` 和空格（`2.0.1 Alpha` 这样的显示形式），且以数字开头。
 fn version_of(line: &str) -> Option<&str> {
-    let version = line.strip_prefix("## ")?.split_whitespace().next()?;
+    let version = line.strip_prefix("## ")?.split_once(" · ")?.0.trim();
     let valid = version.starts_with(|c: char| c.is_ascii_digit())
         && version
             .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'+'));
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'+' | b' '));
     valid.then_some(version)
 }
 

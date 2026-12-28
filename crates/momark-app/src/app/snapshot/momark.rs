@@ -559,7 +559,6 @@ fn momark_annotation_card_floats_under_the_selection_and_saves_a_phrase() {
     std::fs::write(&note, DOC).unwrap();
     let store = dir.join("annotations-store");
     let mut app = app_with(&note, false);
-    app.ui_tokens.is_momark = true;
     app.annotations.use_store_dir(&store);
     let text = app
         .editor
@@ -622,7 +621,6 @@ fn snapshot_phrase_sheet() {
         std::fs::write(&note, DOC).unwrap();
         let store = dir.join("annotations-store");
         let mut app = app_with(&note, dark);
-        app.ui_tokens.is_momark = true;
         app.annotations.use_store_dir(&store);
         let text = app
             .editor
@@ -968,7 +966,6 @@ fn annotation_badges_follow_document_order_across_formats_and_paragraphs() {
     let mut app = app_with(&note, false);
     app.annotations.use_store_dir(&dir.join("store"));
     app.config.ui_animations = Some(false);
-    app.ui_tokens.is_momark = true;
     app.set_preview_mode(PreviewMode::Preview);
     super::preview::settle(&mut app);
     let revision = app.editor.active().unwrap().revision;
@@ -1098,7 +1095,6 @@ fn folder_filter_pills_have_clear_ends_and_the_panel_casts_a_soft_shadow() {
     for dark in [false, true] {
         let mut app = app_with(&note, dark);
         app.config.ui_animations = Some(false);
-        app.ui_tokens.is_momark = true;
         let pixel = |app: &App, x: f32, y: f32| {
             let image = app.frame.renderer.as_ref().unwrap().image().unwrap();
             image.pixels[(y * SCALE) as usize * image.width as usize + (x * SCALE) as usize]

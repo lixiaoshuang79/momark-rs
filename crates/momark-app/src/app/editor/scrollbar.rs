@@ -1,4 +1,4 @@
-//! 滚动条的自动隐藏：平时不显示，滚动后显示 [`SCROLLBAR_HOLD`] 后淡出；鼠标移到滚动条所在的
+//! 滚动条的自动隐藏：平时不显示，滚动后显示 [`MOMARK_HOLD`] 后淡出；鼠标移到滚动条所在的
 //! 位置、或正在拖动滚动条时一直显示，颜色也加深。
 //!
 //! 每个带滚动条的区域对应一个 [`ScrollArea`]。[`App::scrollbar_look`] 取得滑块此刻的样子，并与
@@ -11,14 +11,6 @@ use momark_render::Color;
 
 use super::*;
 
-/// 滚动停止（或鼠标离开滚动条）后，滚动条保持完全显示的时长（经验值）。
-const SCROLLBAR_HOLD: Duration = Duration::from_millis(800);
-/// 滚动条淡入的时长（经验值）：比淡出短，滚动时马上有反馈。
-const SCROLLBAR_SHOW: Duration = Duration::from_millis(150);
-/// 滚动条淡出的时长（经验值）。
-const SCROLLBAR_HIDE: Duration = Duration::from_millis(300);
-/// 鼠标移上、移开滚动条时，滑块颜色加深、变回的时长（经验值）。
-const SCROLLBAR_HEAT: Duration = Duration::from_millis(150);
 /// 墨记主题同 1.x（`app.vue` 的 `data-scroll-engaged`）：停止滚动 650ms 后淡出。
 const MOMARK_HOLD: Duration = Duration::from_millis(650);
 /// 墨记主题同 1.x：滑块颜色 `background-color 0.3s ease`，出现、消失、加深都是 300ms。
@@ -232,11 +224,7 @@ impl ThumbLook {
 impl App {
     /// 停止滚动后滚动条保持显示的时长。
     fn scrollbar_hold(&self) -> Duration {
-        if self.ui_tokens.is_momark {
-            MOMARK_HOLD
-        } else {
-            SCROLLBAR_HOLD
-        }
+        MOMARK_HOLD
     }
 
     /// 开始绘制新的一帧：清除上一帧记下的可滚动区域，由本帧绘制的滚动条重新登记。
@@ -282,19 +270,9 @@ impl App {
 
         let visible = rect.is_some() && (held || reveal.since.is_some_and(|s| now < s + hold));
         let (opacity, heat) = (reveal.opacity, reveal.heat);
-        let duration = if self.ui_tokens.is_momark {
-            MOMARK_FADE
-        } else if visible {
-            SCROLLBAR_SHOW
-        } else {
-            SCROLLBAR_HIDE
-        };
+        let duration = MOMARK_FADE;
         let opacity = self.retarget(opacity, if visible { 1.0 } else { 0.0 }, duration);
-        let heat_time = if self.ui_tokens.is_momark {
-            MOMARK_FADE
-        } else {
-            SCROLLBAR_HEAT
-        };
+        let heat_time = MOMARK_FADE;
         let heat = self.retarget(heat, if active { 1.0 } else { 0.0 }, heat_time);
 
         let reveal = &mut self.scroll.bars.reveals[area as usize];
