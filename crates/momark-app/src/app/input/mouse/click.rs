@@ -381,7 +381,16 @@ impl App {
             Target::Browser => self.open_in_browser(),
             Target::TerminalButton => self.click_terminal_button(),
             Target::PanelToggle => self.toggle_right_panel(),
-            Target::RightPanel(part) => self.click_right_panel(part),
+            Target::RightPanel(part) => {
+                if matches!(part, crate::app::right_panel::PanelHit::Address)
+                    && self.focus == Focus::Address
+                    && self.right_panel.address.is_some()
+                {
+                    self.click_field(x, y);
+                } else {
+                    self.click_right_panel(part);
+                }
+            }
             Target::SettingsButton => self.open_settings(),
             Target::MarkdownLink(link) if self.start_table_handle_drag(link, (x, y)) => {}
             Target::MarkdownLink(link) if self.markdown_link_is_control(link) => {
@@ -502,7 +511,10 @@ impl App {
                         });
                         self.click_card_chip(i, point);
                     }
-                    P::Note => self.focus = Focus::AnnotationNote,
+                    P::Note => {
+                        self.focus = Focus::AnnotationNote;
+                        self.click_field(x, y);
+                    }
                     P::Cancel => self.cancel_annotation(),
                     P::Save => self.save_annotation_card(None),
                     P::Collect => self.collect_card_phrase(),

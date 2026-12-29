@@ -1,3 +1,9 @@
+## 2.0.4 Alpha · 2026-12-29
+
+### 🐛 Fixes
+
+- Clicking inside annotation notes, quick-phrase fields, the address bar while editing, and the property source editor now places the caret at the clicked position, with drag selection support.
+
 ## 2.0.3 Alpha · 2026-12-28
 
 ### 🐛 Fixes

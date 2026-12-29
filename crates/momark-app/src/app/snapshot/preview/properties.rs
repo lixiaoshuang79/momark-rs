@@ -578,3 +578,41 @@ fn opening_property_picker_releases_slash_overlay_during_preedit() {
     );
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// 属性源码浮窗较高时，点击顶部输入栏以下的行也应把光标移到点击位置。
+#[test]
+fn clicking_the_lower_rows_of_the_property_source_editor_places_the_caret() {
+    use crate::app::preview::markdown::properties::popup::PropertyInput;
+    let (mut app, dir) = live_doc(
+        "md-properties-source-click",
+        "---\nname: 原文\n---\n\n正文\n",
+    );
+    app.show_property_source(true, momark_render::Rect::new(360.0, 160.0, 320.0, 150.0));
+    settle(&mut app);
+    let source = "first: one\nsecond: two\nthird: three\n";
+    app.overlays.picker.input.set_text(source);
+    app.overlays.picker.input.set_caret(0, false);
+    paint(&mut app);
+    assert!(matches!(
+        app.overlays.picker.property.as_ref().map(|p| p.input),
+        Some(PropertyInput::Source)
+    ));
+    let view = &app.overlays.picker.input.view;
+    let pos = "first: one\n".len();
+    let x = view
+        .stops
+        .iter()
+        .zip(&view.rows)
+        .find(|((p, _), r)| **r == 1 && *p == pos)
+        .map(|((_, x), _)| *x)
+        .unwrap();
+    let click = (view.origin + x + 0.5, view.top + view.line_height * 1.5);
+    assert!(view.area.contains(click.0, click.1));
+    super::click(&mut app, click);
+    assert_eq!(
+        app.overlays.picker.input.caret(),
+        pos,
+        "多行源码浮窗的下半区域也应定位光标"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

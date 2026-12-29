@@ -158,6 +158,7 @@ impl App {
         let rect = self.layout.picker;
 
         if self.property_input_at(x, y) {
+            self.focus = Focus::Picker;
             self.click_field(x, y);
             return true;
         }

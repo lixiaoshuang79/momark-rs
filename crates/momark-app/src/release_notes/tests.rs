@@ -44,8 +44,8 @@ fn releases_are_chosen_by_the_versions_run_before_and_now() {
 #[test]
 fn spaced_alpha_version_heading_is_recognized() {
     assert_eq!(
-        version_of("## 2.0.3 Alpha · 2026-12-28"),
-        Some("2.0.3 Alpha")
+        version_of("## 2.0.4 Alpha · 2026-12-28"),
+        Some("2.0.4 Alpha")
     );
     assert_eq!(version_of("## 2.0.0-alpha.8 · 2026-12-28"), Some("2.0.0-alpha.8"));
     assert_eq!(version_of("## 更新日志"), None);
@@ -107,6 +107,6 @@ fn bundled_changelogs_are_available_in_both_languages() {
     assert!(versions(&english).contains(&"2.0.0-alpha.6"));
     assert!(versions(&english).contains(&"2.0.0-alpha.7"));
     assert!(versions(&english).contains(&"2.0.0-alpha.8"));
-    assert!(versions(&english).contains(&"2.0.3 Alpha"));
+    assert!(versions(&english).contains(&"2.0.4 Alpha"));
     assert_ne!(english, chinese);
 }

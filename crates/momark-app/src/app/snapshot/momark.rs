@@ -1247,3 +1247,200 @@ fn clicking_inside_an_annotation_edit_field_places_the_caret_for_in_place_editin
     assert_eq!(app.annotations.current()[0].note, updated);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// 点击标注备注框的任意一行，光标都应落在点击处的字素边界上。
+#[test]
+fn clicking_the_annotation_note_places_the_caret_at_the_clicked_character() {
+    let dir = search_folder("momark-annotation-note-click");
+    let note = dir.join("prd.md");
+    std::fs::write(&note, DOC).unwrap();
+    let mut app = app_with(&note, false);
+    app.annotations.use_store_dir(&dir.join("store"));
+    let text = app
+        .editor
+        .active()
+        .unwrap()
+        .text()
+        .rope()
+        .unwrap()
+        .to_string();
+    let byte = text.find("第二段").unwrap();
+    let from = text[..byte].chars().count();
+    app.editor.active_mut().unwrap().selection = momark_core::Selection::new(from, from + 3);
+    app.set_preview_mode(PreviewMode::Preview);
+    paint(&mut app);
+    app.run_selection_tool(crate::app::preview::markdown::toolbar::Tool::Annotate);
+    let note_text = "第一行备注文字\n第二行备注文字";
+    let field = &mut app.annotations.composer.as_mut().unwrap().field;
+    field.insert(note_text);
+    field.set_caret(0, false);
+    paint(&mut app);
+
+    let (_, parts) = app.hits.annotation_card.clone().expect("画出标注卡片");
+    let note_rect = parts
+        .iter()
+        .find(|(_, p)| *p == crate::app::AnnCardPart::Note)
+        .map(|(r, _)| *r)
+        .unwrap();
+    let view = &app.annotations.composer.as_ref().unwrap().field.view;
+    let pos = "第一行备注文字\n第二".len();
+    let x = view
+        .stops
+        .iter()
+        .zip(&view.rows)
+        .find(|((p, _), r)| **r == 1 && *p == pos)
+        .map(|((_, x), _)| *x)
+        .unwrap();
+    let click = (view.origin + x + 0.5, view.top + view.line_height * 1.5);
+    assert!(
+        note_rect.contains(click.0, click.1),
+        "点击位置 {click:?} 应在备注框 {note_rect:?} 内"
+    );
+    super::click(&mut app, click);
+    assert_eq!(
+        app.annotations.composer.as_ref().unwrap().field.caret(),
+        pos,
+        "第二行点击后的光标应落在对应字素边界"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 常用语弹窗的输入框同样要支持点击定位与拖选。
+#[test]
+fn phrase_sheet_field_places_the_caret_and_drags_a_selection() {
+    let dir = search_folder("momark-phrase-field-click");
+    let note = dir.join("prd.md");
+    std::fs::write(&note, DOC).unwrap();
+    let mut app = app_with(&note, false);
+    app.annotations.use_store_dir(&dir.join("store"));
+    let byte = DOC.find("第二段").unwrap();
+    let from = DOC[..byte].chars().count();
+    app.editor.active_mut().unwrap().selection = momark_core::Selection::new(from, from + 3);
+    app.set_preview_mode(PreviewMode::Preview);
+    paint(&mut app);
+    app.run_selection_tool(crate::app::preview::markdown::toolbar::Tool::Annotate);
+    app.set_quick_phrases(
+        crate::app::annotations::DEFAULT_QUICK_PHRASES
+            .iter()
+            .map(|s| (*s).to_owned())
+            .collect(),
+    );
+    app.open_phrase_sheet();
+    app.start_phrase_edit(0);
+    app.annotations.phrase_sheet.as_mut().unwrap().opened = std::time::Instant::now()
+        - crate::app::annotations::PHRASE_OPEN
+        - std::time::Duration::from_secs(1);
+    paint(&mut app);
+
+    let (_, parts) = app.hits.phrase_sheet.clone().expect("画出常用语弹窗");
+    let field_rect = parts
+        .iter()
+        .find(|(_, p)| *p == crate::app::annotations::PhrasePart::Field)
+        .map(|(r, _)| *r)
+        .unwrap();
+    let view = &app
+        .annotations
+        .phrase_sheet
+        .as_ref()
+        .unwrap()
+        .editing
+        .as_ref()
+        .unwrap()
+        .1
+        .view;
+    let text = app
+        .annotations
+        .phrase_sheet
+        .as_ref()
+        .unwrap()
+        .editing
+        .as_ref()
+        .unwrap()
+        .1
+        .text()
+        .to_owned();
+    let target = text[..text.find('优').unwrap()].len();
+    let x_at = |pos: usize| view.stops.iter().find(|(p, _)| *p == pos).unwrap().1;
+    let y = field_rect.y + field_rect.h / 2.0;
+    let first = (view.origin + x_at(target) + 0.5, y);
+    let second = (view.origin + x_at(text.len()) - 0.5, y);
+    assert!(field_rect.contains(first.0, first.1));
+    super::click(&mut app, first);
+    let caret = app
+        .annotations
+        .phrase_sheet
+        .as_ref()
+        .unwrap()
+        .editing
+        .as_ref()
+        .unwrap()
+        .1
+        .caret();
+    assert_eq!(caret, target, "单击应把光标放到点击位置");
+
+    app.on_mouse_move(first.0, first.1);
+    app.on_mouse_down_with_click_count(winit::event::MouseButton::Left, Some(1));
+    app.on_mouse_move(second.0, second.1);
+    let selection = app
+        .annotations
+        .phrase_sheet
+        .as_ref()
+        .unwrap()
+        .editing
+        .as_ref()
+        .unwrap()
+        .1
+        .selection();
+    app.on_mouse_up(winit::event::MouseButton::Left);
+    assert_eq!(
+        selection,
+        (target, text.len()),
+        "在输入框内拖动应选中一段文字"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 地址栏已处于编辑态时，再次点击应移动光标，不应重新全选。
+#[test]
+fn clicking_an_already_editing_address_bar_moves_the_caret() {
+    let dir = search_folder("momark-address-click");
+    let note = dir.join("a.md");
+    std::fs::write(&note, "# 标题\n").unwrap();
+    let mut app = app_with(&note, false);
+    app.run_action(crate::keymap::Action::ToggleRightPanel);
+    app.right_panel.motion = None;
+    app.relayout();
+    app.click_right_panel(PanelHit::Address);
+    app.edit_field(|f| {
+        f.set_text("example.com/path");
+        f.set_caret(0, false);
+        true
+    });
+    paint(&mut app);
+    let address = app
+        .hits
+        .right_panel
+        .iter()
+        .find(|(_, h)| *h == PanelHit::Address)
+        .map(|(r, _)| *r)
+        .expect("地址栏命中区域");
+    let view = &app.right_panel.address.as_ref().unwrap().view;
+    let target = "example.com/".len();
+    let x = view
+        .stops
+        .iter()
+        .find(|(p, _)| *p == target)
+        .map(|(_, x)| *x)
+        .unwrap();
+    let click = (view.origin + x + 0.5, view.area.y + view.area.h / 2.0);
+    assert!(
+        address.contains(click.0, click.1),
+        "点击位置 {click:?} 应在地址栏 {address:?} 内"
+    );
+    super::click(&mut app, click);
+    assert_eq!(app.focus, Focus::Address);
+    let field = app.right_panel.address.as_ref().unwrap();
+    assert_eq!(field.caret(), target, "第二次点击应定位光标");
+    assert!(field.selection().0 == field.selection().1, "不应保持全选");
+    let _ = std::fs::remove_dir_all(&dir);
+}

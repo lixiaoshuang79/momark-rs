@@ -536,6 +536,7 @@ fn draw_phrase_row(
                 clip,
             );
         }
+        parts.push((text, PhrasePart::Field));
     } else {
         let phrase = phrases.get(idx).map(String::as_str).unwrap_or_default();
         let hov = sheet.hover == Some(PhrasePart::Text(idx));

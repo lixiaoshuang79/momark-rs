@@ -522,7 +522,10 @@ impl App {
             Some(PhrasePart::Add) | Some(PhrasePart::EmptyAdd) => self.open_phrase_add(),
             Some(PhrasePart::Undo) => self.apply_phrase_undo(),
             Some(PhrasePart::Done) => self.close_phrase_sheet(),
-            Some(PhrasePart::Field) => self.focus = Focus::PhraseField,
+            Some(PhrasePart::Field) => {
+                self.focus = Focus::PhraseField;
+                self.click_field(x, y);
+            }
             Some(PhrasePart::Grip(i)) => {
                 if let Some(sheet) = self.annotations.phrase_sheet.as_mut() {
                     sheet.editing = None;
@@ -567,6 +570,12 @@ impl App {
                 let raw = ((drag.from as f32 * ROW_H + drag.dy) / ROW_H).round();
                 drag.to = (raw.max(0.0) as usize).min(count.saturating_sub(1));
             }
+        }
+        if self.pointer.drag == crate::app::Drag::Field
+            && let Some(field) = self.focused_field()
+        {
+            let pos = field.view.position_at_point(x, y);
+            field.set_caret(pos, true);
         }
         self.request_redraw();
         true

@@ -331,6 +331,7 @@ fn draw_web(
                 draw_bar_field(app, frame, inner, &mut field, "输入网址或搜索", true);
                 app.right_panel.address = Some(field);
             }
+            app.hits.right_panel.push((addr, PanelHit::Address));
         } else {
             frame.rect_clipped(addr, if hovered { p.selection } else { p.hover }, 7.0, clip);
             let (host, path) = split_display(&url);

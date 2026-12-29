@@ -327,7 +327,7 @@ impl App {
             .picker
             .property
             .as_ref()
-            .is_some_and(|popup| popup.calendar() && popup.anchor.contains(x, y))
+            .is_some_and(|popup| popup.anchor.contains(x, y))
     }
 
     pub(in crate::app) fn place_property_picker(&mut self) {
