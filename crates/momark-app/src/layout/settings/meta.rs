@@ -104,6 +104,10 @@ impl Setting {
             Setting::MarkdownPreserveLineBreaks => t!("settings-markdown-preserve-line-breaks"),
             Setting::MarkdownFocus => t!("settings-markdown-focus"),
             Setting::MarkdownTypewriter => t!("settings-markdown-typewriter"),
+            #[cfg(target_os = "macos")]
+            Setting::CheckUpdates if !crate::macos::sparkle_available() => {
+                t!("settings-auto-install")
+            }
             Setting::CheckUpdates => t!("settings-check-updates"),
             Setting::UpdateChannel => t!("settings-update-channel"),
             Setting::Version => t!("settings-version"),
@@ -216,6 +220,10 @@ impl Setting {
             Setting::AgentCliExamples => Some(t!("settings-agent-cli-examples-desc")),
             Setting::AgentHookCommand => Some(t!("settings-agent-hook-cmd-desc")),
             Setting::RenderWhitespace => Some(t!("settings-render-whitespace-desc")),
+            #[cfg(target_os = "macos")]
+            Setting::CheckUpdates if !crate::macos::sparkle_available() => {
+                Some(t!("settings-auto-install-desc"))
+            }
             Setting::CheckUpdates => Some(t!("settings-check-updates-desc")),
             Setting::UpdateChannel => Some(t!("settings-update-channel-desc")),
             // 绘制时换成当前的更新状态（`UpdateState`）。

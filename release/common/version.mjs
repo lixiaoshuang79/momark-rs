@@ -65,7 +65,7 @@ export function compareSemver(a, b) {
 }
 
 export function workspaceVersion(directory = root) {
-  const version = readFileSync(join(directory, "VERSION"), "utf8").trim();
+  const version = readFileSync(join(directory, "VERSION"), "utf8").trim().replace(/ Alpha$/, "-Alpha");
   parseSemver(version);
   return version;
 }

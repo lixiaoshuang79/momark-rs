@@ -12,6 +12,16 @@ impl ApplicationHandler<Envelope> for Momark {
 
     fn user_event(&mut self, event_loop: &ActiveEventLoop, envelope: Envelope) {
         match envelope.event {
+            #[cfg(unix)]
+            UserEvent::AgentContext(path, answer) => {
+                if let Some(json) = crate::app::agent_context::query(
+                    self.windows.iter_mut().map(|s| &mut s.app),
+                    &path,
+                ) {
+                    let _ = answer.send(json.compact());
+                }
+                return;
+            }
             UserEvent::Launched(launch, answer) => self.launched(event_loop, launch, answer),
             UserEvent::Opened(targets) => self.opened(event_loop, &targets),
             UserEvent::UpdateFound(version) => {
@@ -168,6 +178,16 @@ impl ApplicationHandler<Envelope> for Momark {
                 },
             );
         }
+        #[cfg(target_os = "macos")]
+        if !event_loop.exiting() && crate::release_updates::try_restart(
+            !self.windows.is_empty() && self.windows.iter().chain(&self.settings)
+                .all(|s| s.app.config.update_auto_check != Some(false)),
+            || self.quitting.is_none() && self.settings.is_none()
+                && self.windows.iter().all(|s| s.app.safe_to_restart()),
+        ) {
+            event_loop.exit();
+            return;
+        }
         let wake = self.next_wake();
         let ask = self.windows.iter().any(|slot| slot.app.asks_before_quit());
         self.shared.ask_on_quit.store(ask, Ordering::Relaxed);
@@ -175,6 +195,8 @@ impl ApplicationHandler<Envelope> for Momark {
     }
 
     fn exiting(&mut self, event_loop: &ActiveEventLoop) {
+        #[cfg(target_os = "macos")]
+        crate::release_updates::discard();
         if let Some(mut settings) = self.settings.take() {
             settings.app.close_settings();
         }

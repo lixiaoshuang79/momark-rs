@@ -277,6 +277,7 @@ Section "Momark" SEC_MAIN
   SetShellVarContext current
   SetOutPath "$INSTDIR"
   File "${SOURCE}\momark.exe"
+  File "${SOURCE}\momark-cli.exe"
   File "${SOURCE}\momark.ico"
   File "${SOURCE}\LICENSE"
   File "${SOURCE}\LICENSE-APACHE"
@@ -373,6 +374,7 @@ Section "Uninstall"
   SetShellVarContext current
   Delete "$SMPROGRAMS\Momark.lnk"
   Delete "$INSTDIR\momark.exe"
+  Delete "$INSTDIR\momark-cli.exe"
   Delete "$INSTDIR\momark-pty.exe"
   !insertmacro DeleteRetrying "OpenConsole.exe"
   !insertmacro DeleteRetrying "conpty.dll"

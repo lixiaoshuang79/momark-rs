@@ -155,6 +155,7 @@ impl App {
             Setting::DiffInline => self.config.diff_inline = Some(on),
             Setting::ExperimentalAgent => {
                 self.config.experimental_agent = Some(on);
+                crate::shell_command::sync_agent(&self.config);
                 if on {
                     if self.attribution_enabled() {
                         let ids: Vec<DocumentId> =

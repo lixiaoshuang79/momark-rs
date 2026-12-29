@@ -392,13 +392,26 @@ impl Momark {
         let Some(lock) = AppLock::acquire() else {
             return;
         };
-        let listener = Listener::bind_app(move |launch, answer| {
+        #[cfg(unix)]
+        let query_proxy = proxy.clone();
+        let open = move |launch, answer| {
             let event = UserEvent::Launched(launch, answer);
             let _ = proxy.send_event(Envelope {
                 to: Recipient::Active,
                 event,
             });
+        };
+        #[cfg(unix)]
+        let listener = crate::instance::app_socket_path().and_then(|path| {
+            Listener::listen(path, open, move |path, answer| {
+                let _ = query_proxy.send_event(Envelope {
+                    to: Recipient::Active,
+                    event: UserEvent::AgentContext(path, answer),
+                });
+            })
         });
+        #[cfg(not(unix))]
+        let listener = Listener::bind_app(open);
         self.launches = listener.map(|listener| (listener, lock));
     }
 

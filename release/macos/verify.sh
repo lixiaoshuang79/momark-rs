@@ -93,8 +93,7 @@ verify_app() {
   minimum="$(plutil -extract LSMinimumSystemVersion raw -o - "$plist")" || fail "$plist has no LSMinimumSystemVersion"
   executable="$(plutil -extract CFBundleExecutable raw -o - "$plist")" || fail "$plist has no CFBundleExecutable"
 
-  # The app executable itself.
-  for binary in "$app/Contents/MacOS/$executable"; do
+  for binary in "$app/Contents/MacOS/$executable" "$app/Contents/MacOS/momark-cli"; do
     [[ -f "$binary" ]] || fail "$binary is missing"
     archs="$(lipo -archs "$binary" 2>/dev/null)" || fail "$binary is not a Mach-O executable"
     [[ "$archs" == "$arch" ]] || fail "$binary is built for '$archs', expected $arch"

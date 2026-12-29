@@ -1,3 +1,10 @@
+## 2.0.5 Alpha · 2026-12-29
+
+### ✨ Feature
+
+- Link the bundled skill to installed local agents and expose preview selections and annotations to the CLI.
+- With automatic checks enabled, Momark for macOS downloads and verifies GitHub releases in the background, then installs and restarts when all windows can close safely.
+
 ## 2.0.4 Alpha · 2026-12-29
 
 ### 🐛 Fixes

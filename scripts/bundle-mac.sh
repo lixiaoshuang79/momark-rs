@@ -1,7 +1,7 @@
 #!/bin/bash
 # 打包墨记原生版为 macOS .app 与 zip。
 #
-# 产物：dist/墨记.app、dist/墨记-<版本>-arm64.zip（不进 OneDrive）。
+# 产物：dist/墨记.app、dist/MoMark-<版本>-arm64.zip（与 GitHub Release 资产同名）。
 # 签名：默认 ad-hoc（仅本机验收）。设置 DEVELOPER_ID="Developer ID Application: …" 时用正式证书签名
 # （hardened runtime）；再设置 NOTARY_PROFILE=<notarytool 钥匙串配置名> 时提交公证并装订票据。
 set -euo pipefail
@@ -13,10 +13,12 @@ ICON_MD5=0d0ad1acd8fd90437599b4aa22ee0eba   # 墨记 logo 冻结基准，禁止�
 
 [ "$(md5 -q assets/AppIcon.icns)" = "$ICON_MD5" ] || { echo "图标 md5 不符，拒绝打包"; exit 1; }
 
-cargo build --release -p momark
+cargo build --release -p momark -p momark-cli
 APP="dist/墨记.app"
 rm -rf "$APP" && mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-cp target/release/momark "$APP/Contents/MacOS/momark"
+cp target/release/momark target/release/momark-cli "$APP/Contents/MacOS/"
+mkdir -p "$APP/Contents/Resources/skills/momark"
+cp skills/momark/SKILL.md "$APP/Contents/Resources/skills/momark/"
 cp LICENSE LICENSE-APACHE NOTICE.md NOTICE-MERMAN.md "$APP/Contents/Resources/"
 # 冻结原图是满幅方形，macOS 13–15 的启动台、访达和程序坞不会自动裁圆角：
 # 打包时从冻结原图生成带圆角、留边和阴影的派生图标放进应用包（原图不改动）。
@@ -53,15 +55,17 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 PLIST
 
 if [ -n "${DEVELOPER_ID:-}" ]; then
+  codesign --force --options runtime --timestamp -s "$DEVELOPER_ID" "$APP/Contents/MacOS/momark-cli"
   codesign --force --options runtime --timestamp -s "$DEVELOPER_ID" "$APP"
 else
+  codesign --force -s - "$APP/Contents/MacOS/momark-cli"
   codesign --force -s - "$APP"
 fi
 codesign --verify --strict "$APP"
 # 应用包里的是派生圆角图标，应与冻结满幅原图不同。
 [ -s "$APP/Contents/Resources/AppIcon.icns" ] && [ "$(md5 -q "$APP/Contents/Resources/AppIcon.icns")" != "$ICON_MD5" ]
 
-ZIP="dist/墨记-${FILE_VER}-arm64.zip"
+ZIP="dist/MoMark-${FILE_VER}-arm64.zip"
 rm -f "$ZIP"; ditto -c -k --keepParent "$APP" "$ZIP"
 if [ -n "${DEVELOPER_ID:-}" ] && [ -n "${NOTARY_PROFILE:-}" ]; then
   xcrun notarytool submit "$ZIP" --keychain-profile "$NOTARY_PROFILE" --wait
@@ -70,3 +74,6 @@ if [ -n "${DEVELOPER_ID:-}" ] && [ -n "${NOTARY_PROFILE:-}" ]; then
 fi
 echo "app: $(du -sh "$APP" | cut -f1)  zip: $(du -h "$ZIP" | cut -f1)"
 echo "$APP"
+# 只包含可导入的技能文件，方便多账号或客户端不跟随符号链接时手动安装。
+SKILL_ZIP="$(dirname "$APP")/momark-skill.zip"
+(cd "$APP/Contents/Resources/skills" && /usr/bin/zip -q -X - momark/SKILL.md) > "$SKILL_ZIP"

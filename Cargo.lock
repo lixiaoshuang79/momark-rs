@@ -1501,6 +1501,8 @@ dependencies = [
  "roxmltree",
  "serde",
  "serde_json",
+ "sha2",
+ "tempfile",
  "unicode-segmentation",
  "wayland-backend",
  "wayland-client",
@@ -1531,6 +1533,7 @@ dependencies = [
  "momark-core",
  "momark-preview",
  "momark-theme",
+ "momark-version",
  "serde_json",
 ]
 

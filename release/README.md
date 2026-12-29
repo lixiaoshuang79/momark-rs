@@ -1,5 +1,13 @@
 # Releasing momark
 
+## Apple Silicon GitHub builds
+
+For the macOS Alpha builds produced by `scripts/bundle-mac.sh`, the updater reads public releases directly from `lixiaoshuang79/momark-rs`. The display version `2.0.5 Alpha` corresponds to prerelease tag `v2.0.5-Alpha` and asset `MoMark-2.0.5-Alpha-arm64.zip`. Keep the ZIP from the script intact, with `墨记.app` at its root. The DMG is for manual installs. Verify that the uploaded ZIP has a GitHub-provided SHA-256 digest. A missing digest or mismatched release prevents automatic installation.
+
+This path uses the GitHub repository as its trust source. The local ad-hoc signature checks bundle integrity and does not authenticate the publisher. No update key or appcast is required. Install 2.0.5 once manually in a writable location to receive subsequent updates. Test background restart only with a disposable install.
+
+## Cross-platform release workflow
+
 Dispatch **Release** on `main` after merging the release PR. Give the workflow the approved
 version and the merge commit SHA. CI and native package builds run in parallel. Once CI passes
 for that exact commit and all package jobs succeed, the workflow creates the annotated version

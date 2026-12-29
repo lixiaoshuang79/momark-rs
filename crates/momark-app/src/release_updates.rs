@@ -1,10 +1,13 @@
 //! macOS 原生版的内置更新检查：Sparkle 未启用时，直接查询 GitHub Releases，取其中最新的
 //! 已发布版本与当前版本比较（预发布与正式发布同等对待，alpha 就是主推版本），结果在设置的
-//! 「通用 → 软件更新」与状态栏提示。找到新版本时只提示，点击更新按钮打开发布页下载。
+//! 「通用 → 软件更新」与状态栏提示。手动检查只提示，自动检查另行验证并暂存官方安装包。
 //!
 //! 启动后 [`FIRST_CHECK`] 秒做第一次检查，之后每 [`CHECK_INTERVAL`] 秒一次；是否自动检查由
 //! `update_auto_check` 决定（定时事件 `UpdateTick` 在事件循环里过滤）。检查在后台线程里用系统
 //! `curl` 发出，跟随系统代理，结果通过窗口代理送回主线程更新各窗口共用的 `UpdateState`。
+
+mod install;
+pub(crate) use install::{discard, enable, try_restart};
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, PoisonError};
@@ -54,17 +57,13 @@ pub(crate) fn check(user: bool) {
     if !STARTED.load(Ordering::SeqCst) || BUSY.swap(true, Ordering::SeqCst) {
         return;
     }
-    let Some(proxy) = PROXY
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clone()
-    else {
+    let Some(proxy) = PROXY.lock().unwrap_or_else(PoisonError::into_inner).clone() else {
         BUSY.store(false, Ordering::SeqCst);
         return;
     };
     let _ = proxy.send_event(UserEvent::UpdateState(UpdateState::Checking));
     std::thread::spawn(move || {
-        let result = fetch_latest(momark_version::VERSION);
+        let result = fetch_latest(momark_version::VERSION, user);
         BUSY.store(false, Ordering::SeqCst);
         let state = match result {
             Ok(Some(version)) => {
@@ -86,11 +85,15 @@ pub(crate) fn check(user: bool) {
 }
 
 /// 请求 GitHub Releases 并比较出版本：有新版本时返回它的版本号，没有时返回 `None`。
-fn fetch_latest(current: &str) -> Result<Option<String>, Failure> {
+fn fetch_latest(current: &str, user: bool) -> Result<Option<String>, Failure> {
     let url = format!("https://api.github.com/repos/{REPOSITORY}/releases?per_page={PER_PAGE}");
-    let output = crate::web::curl()
+    let output = install::curl()
         .args([
-            "-fsSL",
+            "-fsS",
+            "--max-filesize",
+            "8388608",
+            "--write-out",
+            "%{http_code}",
             "--max-time",
             TIMEOUT,
             "-H",
@@ -108,8 +111,13 @@ fn fetch_latest(current: &str) -> Result<Option<String>, Failure> {
             &String::from_utf8_lossy(&output.stderr),
         ));
     }
-    let text = String::from_utf8_lossy(&output.stdout);
-    newest_from_api(&text, current).map_err(Failure::Other)
+    let bytes = output.stdout.strip_suffix(b"200").ok_or(Failure::Server)?;
+    let text = std::str::from_utf8(bytes).map_err(|_| Failure::Server)?;
+    let newest = newest_from_api(text, current).map_err(Failure::Other)?;
+    if !user && let Some(version) = &newest {
+        install::prepare(text, version);
+    }
+    Ok(newest)
 }
 
 /// 从 GitHub Releases API 的 JSON 中挑出最新的已发布版本；比 `current` 新时返回它。
@@ -145,12 +153,15 @@ fn newest_from_api(json: &str, current: &str) -> Result<Option<String>, String> 
 
 /// `version` 是否为 `主.次.修订` 加可选预发布后缀的语义化版本。
 fn is_semver(version: &str) -> bool {
-    let core = version.split(['-', '+']).next().unwrap_or_default();
-    let parts: Vec<_> = core.split('.').collect();
-    parts.len() == 3
-        && parts
-            .iter()
-            .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
+    let (core, suffix) = version.split_once('-').unwrap_or((version, ""));
+    let number = |s: &str| s.parse::<u32>().is_ok_and(|v| v.to_string() == s);
+    core.split('.').count() == 3
+        && core.split('.').all(number)
+        && (core == version
+            || suffix == "Alpha"
+            || suffix
+                .split_once('.')
+                .is_some_and(|(kind, n)| matches!(kind, "alpha" | "beta" | "rc") && number(n)))
 }
 
 /// 把 curl 的退出码和错误输出归到 [`Failure`]，让设置页能写出失败原因。

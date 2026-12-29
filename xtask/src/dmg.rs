@@ -65,7 +65,19 @@ pub fn app(target: Option<&str>, prebuilt: bool) -> Result<(PathBuf, String), St
     let contents = app.join("Contents");
     std::fs::create_dir_all(contents.join("MacOS")).map_err(io)?;
     std::fs::create_dir_all(contents.join("Resources")).map_err(io)?;
-    std::fs::copy(built.join("momark"), contents.join("MacOS/momark")).map_err(io)?;
+    let skill = contents.join("Resources/skills/momark");
+    std::fs::create_dir_all(&skill).map_err(io)?;
+    std::fs::copy(root().join("skills/momark/SKILL.md"), skill.join("SKILL.md")).map_err(io)?;
+    for executable in ["momark", "momark-cli"] {
+        std::fs::copy(
+            built.join(executable),
+            contents.join("MacOS").join(executable),
+        )
+        .map_err(io)?;
+    }
+    run(Command::new("codesign")
+        .args(["--force", "--sign", "-"])
+        .arg(contents.join("MacOS/momark-cli")))?;
     // 主程序不链接 Sparkle，运行时从 `Contents/Frameworks` 加载；没有更新配置时也带着。
     sparkle::embed(&contents)?;
     let updates = sparkle::UpdateConfig::load();

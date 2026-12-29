@@ -9,6 +9,7 @@ mod config;
 pub mod export_presets;
 pub mod files;
 mod font;
+pub mod instance;
 mod json;
 mod state;
 pub mod sync;

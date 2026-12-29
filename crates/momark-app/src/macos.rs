@@ -144,5 +144,30 @@ unsafe fn add_raw_method(class: &AnyClass, sel: Sel, imp: Imp, types: &CStr) -> 
     unsafe { ffi::class_addMethod(class, sel, imp, types.as_ptr()).as_bool() }
 }
 
+// Main thread only. A native Open/Save sheet can steal focus from every
+// editor window while the user is still interacting with the application.
+pub(crate) fn background_without_sheets() -> bool {
+    use objc2::{
+        class, msg_send,
+        runtime::{AnyObject, Bool},
+    };
+    // SAFETY: All objects are owned by AppKit for this synchronous query.
+    unsafe {
+        let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
+        let active: Bool = msg_send![app, isActive];
+        let modal: *mut AnyObject = msg_send![app, modalWindow];
+        if active.as_bool() || !modal.is_null() {
+            return false;
+        }
+        let windows: *mut AnyObject = msg_send![app, windows];
+        let count: usize = msg_send![windows, count];
+        (0..count).all(|i| {
+            let w: *mut AnyObject = msg_send![windows, objectAtIndex: i];
+            let sheet: *mut AnyObject = msg_send![w, attachedSheet];
+            sheet.is_null()
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests;

@@ -501,7 +501,22 @@ pub(crate) fn agent_cli_installed() -> bool {
     }
 }
 
-/// 将随附的 `momark-cli` 符号链接到 `~/.local/bin/momark-cli`（若目标已是符号链接则覆盖，不覆盖普通文件）。
+#[cfg(unix)]
+mod agent;
+
+pub(crate) fn sync_agent(config: &momark_config::Config) {
+    #[cfg(all(unix, not(test), not(debug_assertions)))]
+    if config.experimental_agent != Some(false) && std::env::var_os("APPIMAGE").is_none() {
+        if let Some(cli) = bundled_agent_cli()
+            && agent::skill_path(&cli).is_some_and(|p| p.join("SKILL.md").is_file())
+        {
+            let _ = install_agent_cli();
+        }
+    }
+    let _ = config;
+}
+
+/// 将随附的 `momark-cli` 符号链接到 `~/.local/bin/momark-cli`（保留已有非自管入口）。
 pub(crate) fn install_agent_cli() -> std::io::Result<std::path::PathBuf> {
     #[cfg(unix)]
     {
@@ -517,20 +532,7 @@ pub(crate) fn install_agent_cli() -> std::io::Result<std::path::PathBuf> {
                 "HOME environment variable missing",
             )
         })?;
-        if let Some(parent) = link.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        if let Ok(meta) = std::fs::symlink_metadata(&link) {
-            if meta.file_type().is_symlink() {
-                std::fs::remove_file(&link)?;
-            } else {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::AlreadyExists,
-                    format!("{} already exists as a regular file", link.display()),
-                ));
-            }
-        }
-        std::os::unix::fs::symlink(&cli, &link)?;
+        agent::install(&cli, &link)?;
         Ok(link)
     }
     #[cfg(not(unix))]

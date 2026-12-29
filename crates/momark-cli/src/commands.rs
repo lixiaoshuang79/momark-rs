@@ -128,7 +128,7 @@ pub fn run(args: &[String]) -> Result<String> {
             }
             "-h" | "--help" => return Ok(help_text()),
             "-v" | "--version" => {
-                return Ok(format!("momark-cli {}\n", env!("CARGO_PKG_VERSION")));
+                return Ok(format!("momark-cli {}\n", momark_version::VERSION));
             }
             flag if takes_subcommand_value(flag) => {
                 rest.push(arg.clone());
@@ -166,6 +166,7 @@ pub fn run(args: &[String]) -> Result<String> {
         "init" => cmd_init(&opts, tail),
         "ls" => cmd_ls(&opts, tail),
         "outline" => cmd_outline(&opts, tail),
+        "context" | "preview" => crate::live::run(&opts, cmd, tail),
         "read" => cmd_read(&opts, tail),
         "write" => cmd_write(&opts, tail),
         "attr" => cmd_attr(&opts, tail),
@@ -391,6 +392,7 @@ fn cmd_write(opts: &GlobalOpts, args: &[String]) -> Result<String> {
     let mut text_arg: Option<String> = None;
     let mut from_path: Option<String> = None;
     let mut use_stdin = false;
+    let mut expect_context = None;
     let mut expect_rev: Option<String> = None;
     let mut dry_run = false;
     let mut source_arg: Option<String> = None;
@@ -407,6 +409,9 @@ fn cmd_write(opts: &GlobalOpts, args: &[String]) -> Result<String> {
             "--dry-run" => dry_run = true,
             "--text" => text_arg = Some(next_value(args, &mut i, "--text")?),
             "--from" => from_path = Some(next_value(args, &mut i, "--from")?),
+            "--expect-context" => {
+                expect_context = Some(next_value(args, &mut i, "--expect-context")?)
+            }
             "--expect-rev" => expect_rev = Some(next_value(args, &mut i, "--expect-rev")?),
             "--source" => source_arg = Some(next_value(args, &mut i, "--source")?),
             "--agent" => agent_arg = Some(next_value(args, &mut i, "--agent")?),
@@ -428,7 +433,7 @@ fn cmd_write(opts: &GlobalOpts, args: &[String]) -> Result<String> {
 
     let file = file_arg.ok_or_else(|| {
         CliError::usage(
-            "用法：momark-cli write <FILE> (--text STR | --stdin | --from PATH) [--expect-rev REV] [--dry-run]",
+            "用法：momark-cli write <FILE> (--text STR | --stdin | --from PATH) [--expect-rev REV] [--expect-context TOKEN] [--dry-run]",
         )
     })?;
     let explicit_source = match source_arg.as_deref() {
@@ -463,6 +468,18 @@ fn cmd_write(opts: &GlobalOpts, args: &[String]) -> Result<String> {
     let hunks = line_hunks(old_str, &final_text);
     let new_rev = AttributionMap::fingerprint(&final_text);
 
+    if let Some(token) = expect_context {
+        if expect_rev.is_none() {
+            return Err(CliError::usage("--expect-context 需要 --expect-rev"));
+        }
+        if crate::live::context(&disk_path, old_str)?["context"] != token
+            || read_regular_utf8(&disk_path, &norm)? != old_str
+        {
+            return Err(CliError::conflict(
+                "选区、标注或正文已变化，请重新执行 context",
+            ));
+        }
+    }
     if dry_run {
         if opts.json {
             let hunk_items = hunks
@@ -977,6 +994,7 @@ fn takes_subcommand_value(flag: &str) -> bool {
             | "--chars"
             | "--text"
             | "--from"
+            | "--expect-context"
             | "--expect-rev"
             | "--source"
             | "--agent"
@@ -1248,8 +1266,10 @@ momark-cli — Momark 本地 Markdown 工作区与 AI 归属命令行工具
   ls [SUBDIR]                         列出工作区内的 Markdown 文件及 rev
   outline <FILE>                      提取文档标题大纲与行号
   read <FILE> [--lines START-END]     读取文档正文（或行切片）与 rev
+  preview <FILE>                      用墨记打开 Markdown
+  context <FILE>                      实时读取选区、标注和版本（JSON）
   write <FILE> (--text STR|--stdin|--from PATH)
-        [--expect-rev REV] [--dry-run]
+        [--expect-rev REV] [--expect-context TOKEN] [--dry-run]
         [--source human|ai|quote|mixed] [--agent NAME] [--model ID] [--vendor NAME]
   attr status <FILE>                  查看文档 AI 归属统计与区间
   attr mark <FILE> (--lines|--chars|--all) [--source ai|quote|mixed] [--agent ...] [--model ...]

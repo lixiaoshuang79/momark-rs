@@ -108,5 +108,6 @@ fn bundled_changelogs_are_available_in_both_languages() {
     assert!(versions(&english).contains(&"2.0.0-alpha.7"));
     assert!(versions(&english).contains(&"2.0.0-alpha.8"));
     assert!(versions(&english).contains(&"2.0.4 Alpha"));
+    assert_eq!(versions(&english)[0], momark_version::VERSION);
     assert_ne!(english, chinese);
 }

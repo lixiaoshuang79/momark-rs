@@ -1041,3 +1041,33 @@ fn outline_skips_yaml_frontmatter_date_line() {
 
     let _ = std::fs::remove_dir_all(&ws);
 }
+
+#[test]
+fn context_requires_a_scoped_file_and_guarded_writes_require_revision() {
+    let ws = temp_dir("context-guards");
+    let note = ws.join("note.md");
+    std::fs::write(&note, "before").unwrap();
+    for args in [
+        vec!["context"],
+        vec!["context", "../outside.md"],
+        vec!["preview", "../outside.md"],
+        vec![
+            "write",
+            "note.md",
+            "--text",
+            "after",
+            "--expect-context",
+            "token",
+        ],
+    ] {
+        let result = run_cli(&ws, &ws.join("locks"), &args, None, &[]);
+        assert_eq!(
+            result.status.code(),
+            Some(2),
+            "{args:?} {:?}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        assert_eq!(std::fs::read_to_string(&note).unwrap(), "before");
+    }
+    std::fs::remove_dir_all(ws).unwrap();
+}

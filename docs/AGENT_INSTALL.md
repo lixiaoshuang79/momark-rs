@@ -1,83 +1,53 @@
-# Installing Momark CLI & Skill for AI Agents
+# Momark and local agents
 
-These instructions are for an AI coding agent (Claude Code, Codex, Cursor, or another assistant) when a user asks to connect or install the Momark skill and CLI. Follow the steps in order. Ask the user before modifying their shell profile.
+## Setup
 
-Momark is a local-first Markdown writing workspace. Your notes stay standard `.md` files on disk, while the headless **`momark-cli`** tool reads and writes workspace documents safely (with `--expect-rev` optimistic locking, local write locks, `--dry-run` diffs, and `--json` output) and keeps `.momark/attribution/` sidecars synchronized. The `momark` skill (`skills/momark/`) teaches your agent how to use it.
+Launch the installed macOS app or Linux deb once after installing or updating. At normal release startup Momark links the bundled CLI and the packaged copy of [SKILL.md](../skills/momark/SKILL.md) through `~/.local/share/momark/agent/`. Restart the agent to refresh discovery.
 
----
+Momark checks installed clients using the [global skill directories](https://github.com/vercel-labs/skills/blob/main/docs/agents.md). It creates a single shared entry for clients that read the same location.
 
-## 1. Check or Install `momark-cli`
+| Client | Global entry |
+| --- | --- |
+| Codex, Cursor, GitHub Copilot, Gemini CLI, OpenCode, Windsurf, Cline, Kimi, Qwen Code, Kiro, Roo Code, Amp, Zed and other shared readers | `~/.agents/skills/momark` |
+| Claude Code | `~/.claude/skills/momark` |
+| [WorkBuddy](https://www.workbuddy.ai/docs/workbuddy/From-Beginner-to-Expert-Guide/Function-Description/Skills) | `~/.workbuddy/skills/momark` |
+| [Qoder](https://docs.qoder.com/cli/Skills) and Qoder CN | `~/.qoder/skills/momark` and `~/.qoder-cn/skills/momark` |
+| [QoderWork](https://docs.qoder.com/zh/qoderwork/skills) | `~/.qoderwork/skills/momark` |
+| [千问办公 / QwenWork](https://docs.qwenwork.cn/features/skills) | `~/.qwenworkcn/skills/momark` |
+| [豆包工作 / DoubaoWork](https://docs.volcengine.com/docs/agent-toolkit/force-skill-installation-guide?lang=zh) on macOS | `~/Library/Application Support/DoubaoWork/<profile>/.doubaowork/agent_mode/workspace/.user_skills/momark` |
+| Doubao desktop work mode on macOS | `~/Library/Application Support/Doubao/<profile>/.doubao/agent_mode/workspace/.user_skills/momark` |
+| Antigravity IDE | `~/.gemini/config/skills/momark` |
+| OpenClaw, Hermes, Continue, Trae, Trae CN, CodeBuddy and other dedicated readers | `skills/momark` under the detected client directory |
 
-First check if `momark-cli` is already on `PATH`:
+Install the client and run it once so it creates its profile. Momark checks again on the next launch. A client must support global SKILL.md discovery and local command execution. Project-only and remote environments do not inherit local files.
 
-```sh
-momark-cli --version
-```
+### 国内办公客户端
 
-If it prints `momark-cli <version>`, proceed to Step 2. Otherwise:
+先启动办公客户端并创建一次本地任务，再启动墨记，重新打开客户端并新建会话。千问办公和 Qwen Code 各用自己的入口。豆包工作仅在对应客户端有一个已初始化的用户技能目录时自动同步，内置技能目录不受影响。若同一客户端有多个账号目录，或客户端不识别软链接，请在目标账号的技能管理页手动导入 `momark-skill.zip`，也可以解压后选择包含 `SKILL.md` 的 `momark` 文件夹。手动导入的副本需要自行更新。
 
-- **macOS (Packaged App)**: Open Momark and go to **Settings › Agent Connector › CLI (`momark-cli`) › Install**, or link the bundled binary yourself (no administrator password needed):
+可以用一份已保存的测试文档验证。先说「生成一份 Markdown 周报，用墨记预览」，在墨记中选中一句并标注，再说「读出我刚选的句子和标注，先别改」。客户端需要能在本机执行 `~/.local/bin/momark-cli` 并有权读取该文件。仅能在云端运行的会话无法读取本机选区。
 
-  ```sh
-  mkdir -p ~/.local/bin
-  ln -sf /Applications/Momark.app/Contents/MacOS/momark-cli ~/.local/bin/momark-cli
-  ```
+Existing files, directories and unrelated links at public destinations are left alone. A private link is updated only when its previous target matches its receipt. Check with `ls -ld ~/.local/bin/momark-cli ~/.claude/skills/momark ~/.agents/skills/momark`. If there is a conflict, report it and use the bundled executable directly. Never force links, change PATH, install hooks or replace the default Markdown handler automatically.
 
-  If `~/.local/bin` is not in `PATH`, ask the user before adding `export PATH="$HOME/.local/bin:$PATH"` to `~/.zprofile`, and invoke `~/.local/bin/momark-cli` in the meantime.
-- **Windows**: `momark-cli.exe` sits beside `momark.exe` in the installation folder (or add it to user `PATH`).
-- **Linux**: `momark-cli` sits beside the `momark` executable in the package's `bin/` directory. Symlink it to `~/.local/bin/momark-cli`.
-- **From Source Checkout**:
+Debug builds, tests, AppImage and secondary `--new-instance` launches skip automatic setup. For source builds use `cargo build -p momark -p momark-cli` and run the binaries in `target/debug`. Windows packages include the CLI next to the app. Automatic linking and live context currently require Unix. Other agents can load the repository skill manually.
 
-  ```sh
-  cargo build --release -p momark-cli
-  mkdir -p ~/.local/bin
-  ln -sf "$PWD/target/release/momark-cli" ~/.local/bin/momark-cli
-  ```
+## Preview and edit
 
----
-
-## 2. Install the Momark Skill
-
-The universal skill lives in `skills/momark/` (`SKILL.md`). Install it with the [skills](https://github.com/vercel-labs/skills) CLI (requires Node.js):
-
-### Claude Code
-
-```sh
-npx skills add lixiaoshuang79/momark-rs -g -a claude-code -y
-```
-
-### Codex
-
-```sh
-npx skills add lixiaoshuang79/momark-rs -g -a codex -y
-```
-
-### Other Agents
-
-```sh
-npx skills add lixiaoshuang79/momark-rs -g -y
-```
-
-Without Node.js, copy `skills/momark/` directly into your agent's skills folder (e.g., `~/.claude/skills/momark/` or `~/.agents/skills/momark/`).
-
----
-
-## 3. Optional: Auto-Track AI Edits via Agent Hooks
-
-Even when your agent uses its built-in file editing tools (`Edit` / `Write`) instead of `momark-cli write`, you can keep `.momark/attribution/` accurate by wiring a `PostToolUse` (and optional `PreToolUse`) hook:
-
-```sh
-momark-cli attr hook --workspace <WORKSPACE_DIR> --harness claude --event post --json
-```
-
-Supported harnesses: `claude`, `codex`, `cursor`. Read `momark-cli guide` for exact `.claude/settings.json` / `.cursor/hooks.json` snippets.
-
----
-
-## 4. Verify
+Run from the target workspace. Preview opens the sibling Momark executable. Only request it when a window is appropriate. The skill directs agents to preview generated Markdown deliverables by default. It cannot intercept unrelated file writes.
 
 ```sh
 momark-cli --version
-momark-cli ls --workspace <WORKSPACE_DIR> --json
 momark-cli guide
+momark-cli preview notes/draft.md
+momark-cli context notes/draft.md --json
+momark-cli read notes/draft.md --json
+momark-cli write notes/draft.md --from revised.md --expect-rev "$REV" --expect-context "$TOKEN" --source ai --dry-run --json
 ```
+
+Use the returned `rev` and `context` for REV and TOKEN. Require the read revision to match. Remove `--dry-run` only for a requested edit after inspecting the diff. Context changes, including a selection-only change, require a fresh review. Exit 4 signals a conflict. The checks are optimistic and do not lock the GUI against concurrent typing.
+
+## Privacy and controls
+
+The local single-instance socket answers read-only queries from same-user processes for an explicit canonical path. No clipboard, persistent selection file or network service is involved. The file must be saved, unique across the primary instance's windows and active in its window. Multicursor selections are rejected. Source ranges are zero-based, half-open Unicode character offsets in the editor buffer. Rendered selections return text only. Only current unarchived notes are included. A disabled annotation plugin returns null.
+
+Set `{"experimental":{"agent":false}}` in user configuration and restart to opt out. This stops automatic synchronization, CLI preview requests and live access. Existing links remain, as do standalone CLI file operations. The experimental attribution UI and optional attribution hooks are independent. To configure hooks on request, see `momark-cli guide`.

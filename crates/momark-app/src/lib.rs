@@ -270,6 +270,13 @@ pub fn run() {
         app.enable_quick_open_outline();
     }
 
+    if !args.new_instance {
+        #[cfg(target_os = "macos")]
+        if !cfg!(debug_assertions) && !silent && !args.one_off() {
+            release_updates::enable();
+        }
+        shell_command::sync_agent(&app.config);
+    }
     momark.add(key, app);
     momark.restore_windows(&others);
     // 指定了 `--new-instance` 的进程不接收之后启动的 momark 交来的目录和文件，这些仍交给原来

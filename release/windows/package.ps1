@@ -14,7 +14,7 @@ $bundle = "$release/bundle"
 $stage = "$bundle/stage"
 $stem = "Momark-$version-windows-x64"
 New-Item -ItemType Directory -Force $stage | Out-Null
-foreach ($name in @('momark.exe')) {
+foreach ($name in @('momark.exe', 'momark-cli.exe')) {
     if (-not (Test-Path "$release/$name")) { throw "missing $name" }
     Copy-Item "$release/$name" "$stage/$name" -Force
 }
@@ -36,7 +36,7 @@ if ($Phase -eq 'portable') {
     New-Item -ItemType Directory -Force "$stage/data" | Out-Null
     Copy-Item "$PSScriptRoot/portable-data-readme.txt" "$stage/data/README.txt" -Force
     # Enumerate the files: installer markers never enter a portable archive.
-    Compress-Archive -Path "$stage/momark.exe", "$stage/bin", "$stage/data", "$stage/LICENSE", "$stage/LICENSE-APACHE", "$stage/NOTICE.md", "$stage/momark.ico" -DestinationPath "$portable/$stem-portable.zip" -Force
+    Compress-Archive -Path "$stage/momark.exe", "$stage/momark-cli.exe", "$stage/bin", "$stage/data", "$stage/LICENSE", "$stage/LICENSE-APACHE", "$stage/NOTICE.md", "$stage/momark.ico" -DestinationPath "$portable/$stem-portable.zip" -Force
     return
 }
 

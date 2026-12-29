@@ -35,6 +35,7 @@ const LAYERS: &[(&str, &[&str])] = &[
             "momark-core",
             "momark-preview",
             "momark-theme",
+            "momark-version",
         ],
     ),
     ("momark-theme", &[]),

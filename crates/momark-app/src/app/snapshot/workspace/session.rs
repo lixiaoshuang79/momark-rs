@@ -1370,3 +1370,25 @@ fn windows_without_a_folder_back_up_into_separate_slots() {
     assert_eq!(Backups::folderless(&root, 1).read_all().len(), 1);
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn update_restart_waits_for_clean_inactive_window() {
+    let mut app = blank_app(false);
+    app.config.confirm_close = Some(false);
+    app.window.focused = false;
+    assert!(app.safe_to_restart());
+    app.window.focused = true;
+    assert!(!app.safe_to_restart());
+    app.window.focused = false;
+    app.closing.quit_requested = true;
+    assert!(!app.safe_to_restart());
+    app.closing.quit_requested = false;
+    app.ime.preedit.push('墨');
+    assert!(!app.safe_to_restart());
+    app.ime.preedit.clear();
+    app.new_file();
+    app.run(Command::Insert("unsaved".into()));
+    assert!(app.editor.active().unwrap().is_dirty());
+    assert!(!app.safe_to_restart());
+}

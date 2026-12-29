@@ -20,7 +20,7 @@ function escapeRegExp(text) {
 
 export function extractChangelogSection(content, version) {
   const lines = content.split(/\r?\n/);
-  const headingRe = new RegExp(`^## ${escapeRegExp(version)} · \\d{4}-\\d{2}-\\d{2}$`);
+  const headingRe = new RegExp(`^## ${escapeRegExp(version.replace(/-Alpha$/, " Alpha"))} · \\d{4}-\\d{2}-\\d{2}$`);
   const startIndex = lines.findIndex((line) => headingRe.test(line));
   if (startIndex === -1) return null;
 
@@ -76,7 +76,7 @@ export function checkRelease({ directory = root, version, requireChangelog = tru
   const msi = msiVersion(resolved);
   const prerelease = isPrerelease(resolved);
 
-  if (prerelease) {
+  if (prerelease && !/^\d+\.\d+\.\d+-Alpha$/.test(resolved)) {
     if (!PRERELEASE_PATTERN.test(resolved)) {
       throw new Error(`prerelease version must match X.Y.Z-(alpha|beta|rc).N: ${resolved}`);
     }

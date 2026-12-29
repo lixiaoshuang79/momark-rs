@@ -187,7 +187,15 @@ fn root() -> PathBuf {
 /// `cargo build` 启动失败或退出状态非零时返回错误描述。
 fn build_release(targets: &[&str]) -> Result<(), String> {
     let status = Command::new(env!("CARGO"))
-        .args(["build", "--release", "--locked", "-p", "momark"])
+        .args([
+            "build",
+            "--release",
+            "--locked",
+            "-p",
+            "momark",
+            "-p",
+            "momark-cli",
+        ])
         .args(targets.iter().flat_map(|t| ["--target", t]))
         .current_dir(root())
         .status()

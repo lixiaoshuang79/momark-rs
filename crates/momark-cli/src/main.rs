@@ -4,6 +4,7 @@ mod commands;
 mod disk;
 mod identity;
 mod import;
+mod live;
 mod outline;
 mod theme;
 mod workspace_fs;

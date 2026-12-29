@@ -571,6 +571,8 @@ impl App {
             UserEvent::FolderItem(path) => self.open_path(&path),
             UserEvent::NewWindow => self.new_window(None),
             // 应用层在将事件分发给窗口之前已处理。
+            #[cfg(unix)]
+            UserEvent::AgentContext(..) => {}
             UserEvent::Launched(_, answer) => {
                 let _ = answer.send(false);
             }
@@ -849,6 +851,21 @@ impl App {
         }
         self.remember_window();
         self.save_session();
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn safe_to_restart(&self) -> bool {
+        !self.window.focused && !self.closing.quit_requested && !self.closing_pending()
+            && !self.asks_before_quit() && self.disk.saves.running.is_empty()
+            && !self.editor.documents.iter().any(|d| d.is_dirty() || d.is_pending())
+            && !self.focus.is_field() && self.ime.preedit.is_empty() && self.ime.field_preedit.is_empty()
+            && matches!(self.pointer.drag, Drag::None)
+            && self.annotations.composer.is_none()
+            && self.annotations.phrase_sheet.is_none()
+            && self.annotations.ui.global.is_none()
+            && self.annotations.ui.editing.is_none()
+            && self.overlays.form_dialog.is_none() && self.overlays.alert.is_none()
+            && self.overlays.context_menu.is_none() && self.overlays.menu_button.is_none()
     }
 
     /// 退出前是否需要询问用户：开了关闭前确认，存在退出时不会写入备份的未保存文档

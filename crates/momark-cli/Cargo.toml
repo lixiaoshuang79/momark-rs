@@ -13,6 +13,7 @@ name = "momark-cli"
 path = "src/main.rs"
 
 [dependencies]
+momark-version.workspace = true
 momark-theme.workspace = true
 serde_json.workspace = true
 ignore.workspace = true

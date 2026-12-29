@@ -4,6 +4,8 @@
 //! `view/` 读取这些状态绘制一帧。事件从 `winit` 的事件循环进入，经 `keyboard`、`mouse` 转成
 //! [`Action`](crate::keymap::Action)，或直接修改状态。
 
+#[cfg(unix)]
+pub(crate) mod agent_context;
 pub(crate) mod animation;
 pub(crate) mod annotations;
 pub(crate) mod dialog;
@@ -210,6 +212,8 @@ pub enum UserEvent {
     ///
     /// 由应用层决定切换到哪个窗口或新建窗口，并经通道答复是否接收；该事件不会分发到窗口。
     Launched(crate::instance::Launch, std::sync::mpsc::Sender<bool>),
+    #[cfg(unix)]
+    AgentContext(std::path::PathBuf, std::sync::mpsc::Sender<String>),
     /// 系统交来要打开的文件和目录（拖到程序坞图标上、文件管理器中的「打开方式」、
     /// `momark://` 链接）。
     ///

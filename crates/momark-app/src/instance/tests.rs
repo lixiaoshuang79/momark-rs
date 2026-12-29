@@ -213,3 +213,21 @@ fn portable_pipe_tags_ignore_case_and_differ_by_folder() {
     assert_eq!(tag(r"D:\Tools\momark\data"), tag(r"d:\tools\MOMARK\data"));
     assert_ne!(tag(r"D:\Tools\momark\data"), tag(r"E:\momark\data"));
 }
+
+#[cfg(unix)]
+#[test]
+fn agent_context_does_not_launch() {
+    use std::io::{Read, Write};
+    let (mut conn, mut peer) = std::os::unix::net::UnixStream::pair().unwrap();
+    conn.write_all("momark-context 1\n/文.md".as_bytes())
+        .unwrap();
+    conn.shutdown(std::net::Shutdown::Write).unwrap();
+    imp::serve(&mut peer, &|_, _| panic!("launch"), &|path, answer| {
+        assert_eq!(path, Path::new("/文.md"));
+        answer.send("context".into()).unwrap();
+    });
+    drop(peer);
+    let mut reply = String::new();
+    conn.read_to_string(&mut reply).unwrap();
+    assert_eq!(reply, "context");
+}
