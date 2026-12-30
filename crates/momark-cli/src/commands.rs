@@ -473,7 +473,7 @@ fn cmd_write(opts: &GlobalOpts, args: &[String]) -> Result<String> {
             return Err(CliError::usage("--expect-context 需要 --expect-rev"));
         }
         if crate::live::context(&disk_path, old_str)?["context"] != token
-            || read_regular_utf8(&disk_path, &norm)? != old_str
+            || (dry_run && read_optional_regular_utf8(&disk_path, &norm)? != old_text)
         {
             return Err(CliError::conflict(
                 "选区、标注或正文已变化，请重新执行 context",
@@ -507,7 +507,14 @@ fn cmd_write(opts: &GlobalOpts, args: &[String]) -> Result<String> {
         ));
     }
 
-    write_confined_bytes(&layout, &file, &disk_path, &norm, final_text.as_bytes())?;
+    write_confined_bytes(
+        &layout,
+        &file,
+        &disk_path,
+        &norm,
+        old_text.as_deref(),
+        final_text.as_bytes(),
+    )?;
 
     let identity = explicit_source
         .unwrap_or(Some(ContributorKind::Ai))
@@ -1284,7 +1291,7 @@ momark-cli — Momark 本地 Markdown 工作区与 AI 归属命令行工具
   guide                               输出面向外部 Agent 的使用指南 (SKILL.md)
 
 退出码:
-  0 成功  1 I/O或内部错误  2 用法错误  3 找不到目标  4 版本冲突 (--expect-rev)
+  0 成功  1 I/O或内部错误  2 用法错误  3 找不到目标  4 文档版本或实时上下文冲突
 "
     .to_owned()
 }

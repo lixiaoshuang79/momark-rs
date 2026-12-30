@@ -282,6 +282,7 @@ pub fn write_confined_bytes(
     raw: &str,
     expected_disk_path: &Path,
     display_name: &str,
+    original: Option<&str>,
     bytes: &[u8],
 ) -> Result<()> {
     let (_, verified_path) = resolve_workspace_file(layout, raw)?;
@@ -305,6 +306,12 @@ pub fn write_confined_bytes(
     }
 
     ensure_confined_parents(layout, &verified_path, raw)?;
+    // External editors do not share the CLI lock. Recheck after diff and live IPC.
+    if read_optional_regular_utf8(&verified_path, display_name)?.as_deref() != original {
+        return Err(CliError::conflict(format!(
+            "文件 {display_name} 在处理期间发生变化"
+        )));
+    }
     write_document_atomic(&verified_path, display_name, bytes).map_err(CliError::io)
 }
 
@@ -318,6 +325,32 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn external_changes_between_read_and_write_are_conflicts() {
+        let ws = temp_workspace("external");
+        let layout = WorkspaceLayout::new(&ws);
+        let (name, path) = resolve_workspace_file(&layout, "note.md").unwrap();
+        for (original, current) in [
+            (Some("before"), Some("edited")),
+            (None, Some("")),
+            (Some(""), None),
+        ] {
+            if let Some(text) = current {
+                std::fs::write(&path, text).unwrap();
+            } else {
+                std::fs::remove_file(&path).unwrap();
+            }
+            let err = write_confined_bytes(&layout, "note.md", &path, &name, original, b"after")
+                .unwrap_err();
+            assert_eq!(err.code, "conflict");
+            assert_eq!(
+                read_optional_regular_utf8(&path, &name).unwrap().as_deref(),
+                current
+            );
+        }
+        std::fs::remove_dir_all(ws).unwrap();
     }
 
     #[test]

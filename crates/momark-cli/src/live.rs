@@ -20,7 +20,9 @@ pub fn run(opts: &GlobalOpts, cmd: &str, args: &[String]) -> Result<String> {
         if momark_config::Config::load().0.experimental_agent == Some(false) {
             return Err(CliError::usage("Agent 已关闭"));
         }
-        let exe = std::env::current_exe()
+        // macOS may return the launcher symlink instead of the bundled CLI.
+        let cli = std::env::current_exe().map_err(CliError::io)?;
+        let exe = momark_config::files::canonicalize(cli)
             .map_err(CliError::io)?
             .with_file_name(if cfg!(windows) {
                 "momark.exe"

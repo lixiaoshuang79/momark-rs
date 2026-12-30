@@ -1,7 +1,7 @@
 #!/bin/bash
-# 打包墨记原生版为 macOS .app 与 zip。
+# 打包墨记原生版为 macOS .app、自动更新 ZIP 与手动安装 DMG。
 #
-# 产物：dist/墨记.app、dist/MoMark-<版本>-arm64.zip（与 GitHub Release 资产同名）。
+# 产物：dist/墨记.app、dist/MoMark-<版本>-arm64.{zip,dmg}、dist/momark-skill.zip。
 # 签名：默认 ad-hoc（仅本机验收）。设置 DEVELOPER_ID="Developer ID Application: …" 时用正式证书签名
 # （hardened runtime）；再设置 NOTARY_PROFILE=<notarytool 钥匙串配置名> 时提交公证并装订票据。
 set -euo pipefail
@@ -72,7 +72,25 @@ if [ -n "${DEVELOPER_ID:-}" ] && [ -n "${NOTARY_PROFILE:-}" ]; then
   xcrun stapler staple "$APP"
   rm -f "$ZIP"; ditto -c -k --keepParent "$APP" "$ZIP"
 fi
-echo "app: $(du -sh "$APP" | cut -f1)  zip: $(du -h "$ZIP" | cut -f1)"
+# 从最终签名、装订后的应用制盘。ULMO 只影响安装镜像，不改变自动更新 ZIP。
+# 先写入可写镜像，收缩到最小后再转换：直接对目录用 hdiutil create 可能留下约 1 MB
+# 未引用的空洞，安装包会平白多出约 1 MB。
+WORK=$(mktemp -d "${TMPDIR:-/tmp}/momark-dmg.XXXXXX")
+trap 'hdiutil detach -quiet "$WORK/volume" >/dev/null 2>&1 || true; rm -rf "$WORK"' EXIT
+mkdir "$WORK/volume"
+hdiutil create -quiet -fs HFS+ -volname "墨记 $VER" \
+  -size "$(( $(du -sm "$APP" | cut -f1) + 16 ))m" "$WORK/writable.dmg"
+hdiutil attach -quiet -readwrite -noverify -noautoopen -nobrowse \
+  -mountpoint "$WORK/volume" "$WORK/writable.dmg"
+ditto "$APP" "$WORK/volume/墨记.app"
+ln -s /Applications "$WORK/volume/Applications"
+hdiutil detach -quiet "$WORK/volume"
+hdiutil resize -quiet -sectors min "$WORK/writable.dmg"
+hdiutil convert -quiet "$WORK/writable.dmg" -format ULMO -o "$WORK/install.dmg"
+hdiutil verify -quiet "$WORK/install.dmg"
+DMG="${ZIP%.zip}.dmg"
+mv -f "$WORK/install.dmg" "$DMG"
+echo "app: $(du -sh "$APP" | cut -f1)  zip: $(du -h "$ZIP" | cut -f1)  dmg: $(du -h "$DMG" | cut -f1)"
 echo "$APP"
 # 只包含可导入的技能文件，方便多账号或客户端不跟随符号链接时手动安装。
 SKILL_ZIP="$(dirname "$APP")/momark-skill.zip"

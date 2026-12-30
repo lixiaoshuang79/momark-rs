@@ -5,6 +5,13 @@
 - Link the bundled skill to installed local agents and expose preview selections and annotations to the CLI.
 - With automatic checks enabled, Momark for macOS downloads and verifies GitHub releases in the background, then installs and restarts when all windows can close safely.
 
+### 🐛 Fixes
+
+- `momark-cli preview` now resolves symlinks to find the bundled Momark app.
+- `write` re-checks the document on disk before writing to avoid overwriting concurrent changes.
+- The Agent Skill is slimmer: daily writing stays in the agent's own tools, and finished Markdown deliverables are previewed in Momark by default.
+- Release DMG uses LZMA compression, reducing its size from 11.2 MB to 7.2 MB.
+
 ## 2.0.4 Alpha · 2026-12-29
 
 ### 🐛 Fixes

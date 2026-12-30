@@ -260,9 +260,9 @@ pub fn dmg(signed: Option<&Path>, output: Option<&Path>) -> Result<(), String> {
         std::fs::create_dir_all(parent).map_err(io)?;
     }
     let _ = std::fs::remove_file(&image);
-    // LZFSE 压缩：macOS 10.11 起支持（momark 要求 11），比 zlib 解压快、压缩率也更高。
+    // 与 scripts/bundle-mac.sh 一致，用 LZMA 压缩只读安装镜像。
     run(Command::new("hdiutil")
-        .args(["convert", "-quiet", "-format", "ULFO", "-o"])
+        .args(["convert", "-quiet", "-format", "ULMO", "-o"])
         .arg(&image)
         .arg(&writable))?;
     std::fs::remove_dir_all(&work).map_err(io)?;

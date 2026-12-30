@@ -1071,3 +1071,104 @@ fn context_requires_a_scoped_file_and_guarded_writes_require_revision() {
     }
     std::fs::remove_dir_all(ws).unwrap();
 }
+
+#[cfg(unix)]
+#[test]
+fn preview_follows_two_links_to_the_bundled_sibling() {
+    use std::fs;
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    let ws = temp_dir("preview-links");
+    for dir in ["bin", "agent", "墨记.app"] {
+        fs::create_dir(ws.join(dir)).unwrap();
+    }
+    fs::copy(bin(), ws.join("墨记.app/momark-cli")).unwrap();
+    symlink("../墨记.app/momark-cli", ws.join("agent/momark-cli")).unwrap();
+    symlink("../agent/momark-cli", ws.join("bin/momark-cli")).unwrap();
+    let stub = ws.join("墨记.app/momark");
+    fs::write(&stub, "#!/bin/sh\nprintf '%s' \"$1\" > received\n").unwrap();
+    fs::set_permissions(stub, fs::Permissions::from_mode(0o700)).unwrap();
+    let file = ws.join("中文 草稿.md");
+    fs::write(&file, "# hi").unwrap();
+    let output = Command::new(ws.join("bin/momark-cli"))
+        .current_dir(&ws)
+        .env("HOME", &ws)
+        .env("XDG_CONFIG_HOME", &ws)
+        .args(["preview", "中文 草稿.md"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    let expected = momark_config::files::canonicalize(file).unwrap();
+    let receipt: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(receipt["requested"], expected.to_str().unwrap());
+    // preview returns immediately after spawn.
+    for _ in 0..200 {
+        if fs::read_to_string(ws.join("received")).ok().as_deref() == expected.to_str() {
+            fs::remove_dir_all(ws).unwrap();
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    panic!("mock viewer did not receive {expected:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn unavailable_context_and_stale_writes_exit_four_without_changes() {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+
+    let ws = temp_dir("offline");
+    fs::set_permissions(&ws, fs::Permissions::from_mode(0o700)).unwrap();
+    let home = ws.to_str().unwrap();
+    let env = [
+        ("HOME", home),
+        ("TMPDIR", home),
+        ("XDG_RUNTIME_DIR", home),
+        ("XDG_STATE_HOME", home),
+    ];
+    let note = ws.join("a.md");
+    fs::write(&note, "原文").unwrap();
+    let rev = momark_core::attribution::AttributionMap::fingerprint("原文");
+    for mut args in [
+        vec!["context", "a.md"],
+        vec!["write", "a.md", "--text", "edit", "--expect-rev", "stale"],
+        vec![
+            "write",
+            "a.md",
+            "--text",
+            "edit",
+            "--expect-rev",
+            &rev,
+            "--expect-context",
+            "token",
+        ],
+    ] {
+        for dry in [false, true] {
+            if dry && args[0] == "context" {
+                continue;
+            }
+            if dry {
+                args.push("--dry-run");
+            }
+            for json in [false, true] {
+                if json {
+                    args.push("--json");
+                }
+                let out = run_cli(&ws, &ws.join("locks"), &args, None, &env);
+                assert_eq!(out.status.code(), Some(4), "{out:?}");
+                assert!(out.stdout.is_empty());
+                if json {
+                    let err: serde_json::Value = serde_json::from_slice(&out.stderr).unwrap();
+                    assert_eq!(err["code"], "conflict");
+                    args.pop();
+                } else {
+                    assert!(String::from_utf8_lossy(&out.stderr).contains("error[conflict]"));
+                }
+                assert_eq!(fs::read_to_string(&note).unwrap(), "原文");
+                assert!(!ws.join(".momark").exists());
+            }
+        }
+    }
+    fs::remove_dir_all(ws).unwrap();
+}

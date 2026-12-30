@@ -2,6 +2,8 @@
 
 ## Apple Silicon GitHub builds
 
+Run `bash scripts/bundle-mac.sh` once. It produces the app, update ZIP, manual-install DMG and skill archive in `dist/`. Use the verified ULMO (LZMA) DMG directly. Rebuilding it with the older per-release UDZO script increases download size. Generate checksums after packaging.
+
 For the macOS Alpha builds produced by `scripts/bundle-mac.sh`, the updater reads public releases directly from `lixiaoshuang79/momark-rs`. The display version `2.0.5 Alpha` corresponds to prerelease tag `v2.0.5-Alpha` and asset `MoMark-2.0.5-Alpha-arm64.zip`. Keep the ZIP from the script intact, with `墨记.app` at its root. The DMG is for manual installs. Verify that the uploaded ZIP has a GitHub-provided SHA-256 digest. A missing digest or mismatched release prevents automatic installation.
 
 This path uses the GitHub repository as its trust source. The local ad-hoc signature checks bundle integrity and does not authenticate the publisher. No update key or appcast is required. Install 2.0.5 once manually in a writable location to receive subsequent updates. Test background restart only with a disposable install.

@@ -33,12 +33,15 @@ Debug builds, tests, AppImage and secondary `--new-instance` launches skip autom
 
 ## Preview and edit
 
-Run from the target workspace. Preview opens the sibling Momark executable. Only request it when a window is appropriate. The skill directs agents to preview generated Markdown deliverables by default. It cannot intercept unrelated file writes.
+For ordinary writing, keep using the agent's own editor. After saving a finished document, request one preview from its workspace when a window is appropriate. Preview resolves the CLI's symlinks to find the bundled app. A failed preview does not undo a save. No workspace initialization, attribution hook or running Momark window is required to write Markdown.
 
 ```sh
-momark-cli --version
-momark-cli guide
 momark-cli preview notes/draft.md
+```
+
+For an edit based on a selection or annotation, query the open document directly. Reopening it could disturb the selection. A committed `write --source ai` stores attribution and a baseline separately under `.momark/`. Preview and dry runs do not create those records.
+
+```sh
 momark-cli context notes/draft.md --json
 momark-cli read notes/draft.md --json
 momark-cli write notes/draft.md --from revised.md --expect-rev "$REV" --expect-context "$TOKEN" --source ai --dry-run --json
